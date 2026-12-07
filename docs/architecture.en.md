@@ -101,7 +101,15 @@ omissions recorded. Explicit scale, spatial and art requirements belong in `must
 
 Primary references and variants reuse the same plan, with framing appropriate to characters,
 scenes, themes and metaphors. Image moderation and rejected video-input repairs return the
-same `Frame` and use the same compiler. Before reserving an image fee, the service compares
+same `Frame` and use the same compiler.
+Both repair paths and initial planning normalize citation metadata locally: an exact quote
+found in another source can have its source corrected; a mismatched long anchor may be
+replaced only with a project entity name present verbatim in both the source and its frame field.
+Setting candidates come from scene assets. Creative fields remain unchanged, and age or
+facial attributes cannot substitute for entity names. Fabricated evidence and actual frame
+conflicts still fail validation. Changes are recorded in `metadata_repairs`; received terminal
+responses blocked by these metadata errors can be reused without another text-model request.
+Before reserving an image fee, the service compares
 the final prompt with its recorded contract. Old paid responses remain recoverable as
 `legacy_expression/pending`; they do not claim validation under the new contract.
 

@@ -46,6 +46,36 @@ def expression_issues(text):
             if not NEGATION.search(text[max(0, m.start() - 24):m.start()])]
 
 
+def normalize_frame_metadata(frame, sources, candidates):
+    """Repair exact citation metadata only; leave all creative fields untouched."""
+    normalized = frame.model_copy(deep=True)
+    repairs = []
+
+    def update(citation, field, quote):
+        source = next((key for key in (citation.source, *sources)
+                       if quote in sources.get(key, "")), None)
+        if source is None:
+            return False
+        before = citation.model_dump()
+        citation.source, citation.quote = source, quote
+        if before != citation.model_dump():
+            repairs.append({"field": field, "before": before, "after": citation.model_dump()})
+        return True
+
+    for name in ("subject", "setting"):
+        anchor = getattr(normalized, name + "_anchor")
+        text = getattr(normalized, name)
+        if anchor.quote in text and update(anchor, name + "_anchor", anchor.quote):
+            continue
+        # Candidates are actual project entity names, never arbitrary matching attributes.
+        for quote in candidates.get(name, []):
+            if 2 <= len(quote) <= 120 and quote in text and update(anchor, name + "_anchor", quote):
+                break
+    for index, evidence in enumerate(normalized.evidence):
+        update(evidence, f"evidence[{index}]", evidence.quote)
+    return normalized, repairs
+
+
 def frame_issues(frame, sources):
     issues = []
     for name in ("subject", "setting"):

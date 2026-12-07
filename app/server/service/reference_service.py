@@ -330,8 +330,9 @@ class ReferenceOperations:
                                "original_prompt": original.get("prompt") or asset.visual_prompt,
                                "rejection_code": shot.remote.get("error", {}).get("code"),
                                "max_prompt_chars": self.settings.models[payload["image_model"]].max_prompt_chars}
-                    from app.server.service.reference_prompt_service import frame_sources
+                    from app.server.service.reference_prompt_service import frame_anchor_candidates, frame_sources
                     context["sources"] = frame_sources(project, asset, shot.visual)
+                    context["anchor_candidates"] = frame_anchor_candidates(project)
                     if payload.get("quality_repair") and asset.kind == "scene":
                         context["reference_role"] = (
                             "只生成场景环境参考，保留已确认的地点、布景、主要道具和项目风格；"

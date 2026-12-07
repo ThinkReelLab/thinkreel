@@ -8,7 +8,7 @@ from copy import deepcopy
 
 from pydantic import Field
 
-from app.domain.frame import Frame, FrameCapacity, compile_frame, frame_issues
+from app.domain.frame import Frame, FrameCapacity, compile_frame, frame_issues, normalize_frame_metadata
 from app.domain.errors import TextSubmissionUnconfirmed
 from app.domain.values import Schema
 from app.model.providers.text_output import TextOutputError
@@ -75,6 +75,15 @@ def fresh_record(record):
     return not any(record.get(key) for key in ("status", "url", "file", "prompt"))
 
 
+def frame_anchor_candidates(project):
+    """Use explicit entity names; discard scene timing labels, not identity details."""
+    def names(assets):
+        return sorted({a.name.split("·", 1)[0].strip() for a in assets}, key=lambda value: (-len(value), value))
+
+    return {"subject": names(project.assets),
+            "setting": names(a for a in project.assets if a.kind == "scene")}
+
+
 def planning_task(project, batch, limit, *, issues=None, current=None):
     """Separate the requested output inventory from the script's scene inventory."""
     task = prompts.render("production/reference_plan.md",
@@ -82,6 +91,8 @@ def planning_task(project, batch, limit, *, issues=None, current=None):
                           assets=json.dumps([i[1] for i in batch], ensure_ascii=False), limit=limit)
     task += "\n校验引用时使用以下原文 sources（asset 包含本项目人物、场景、道具等全部素材）：\n"
     task += json.dumps(frame_sources(project, batch[0][0]), ensure_ascii=False)
+    task += "\n原文中的实体名称候选（须同时存在于对应画面字段）：\n"
+    task += json.dumps(frame_anchor_candidates(project), ensure_ascii=False)
     if issues:
         task += "\n仅修复以下素材的契约问题，已通过的素材无需返回：\n"
         task += json.dumps({"issues": issues, "current": current}, ensure_ascii=False)
@@ -256,7 +267,9 @@ class ReferencePromptOperations:
                     issues[asset.id] = ["缺少此素材的 frame" if frame is None else "此素材的 asset_id 重复"]
                     unresolved.append((asset, content, fingerprint, legacy))
                     continue
-                problems = frame_issues(frame, frame_sources(project, asset))
+                sources = frame_sources(project, asset)
+                frame, metadata_repairs = normalize_frame_metadata(frame, sources, frame_anchor_candidates(project))
+                problems = frame_issues(frame, sources)
                 try:
                     prompt, omitted = compile_frame(frame, spec.max_prompt_chars)
                     for label in (variant_labels(asset.kind, project.brief.content_language == "en") if variants else []):
@@ -272,7 +285,8 @@ class ReferencePromptOperations:
                     asset.preparation["reference_frame"] = {
                         "fingerprint": fingerprint, "frame": frame.model_dump(), "prompt": prompt,
                         "checks": {"status": "validated", "scope": "text_contract",
-                                   "omitted_optional_fields": omitted, "planning_rounds": request["round"]}}
+                                   "omitted_optional_fields": omitted, "planning_rounds": request["round"],
+                                   "metadata_repairs": metadata_repairs}}
             if not unresolved:
                 owner.preparation.pop("reference_request", None)
                 await run_io(self.save, project)

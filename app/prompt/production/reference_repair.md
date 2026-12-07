@@ -3,6 +3,9 @@ frame 遵循约定结构，分开写具体 subject、setting、当前单一时�
 must_keep 与 evidence；evidence 的 source=asset/project/script，quote 逐字引用 sources 对应原文。
 frame 只写当前镜头的动作起点，不写运镜、声音、前后对照或完整动作过程。prompt 为同一计划的精简表达。
 subject_anchor 与 setting_anchor 用 source/quote 标明原文中的具体主体/地点，quote 须逐字出现在相应字段。
+优先使用 anchor_candidates 中的短人物、道具或地点名称，不用年龄、脸型或整段造型描述代替名称。
+将所选名称原样写入 subject/setting，其他造型细节可调整；evidence 按 sources 的实际归属填写 source，
+素材描述中的句子属于 asset，即使它描述镜头动作，也不能因此标为 script。
 必要身份、场所、当前状态与固定特征优先，合计尽量不超过 max_prompt_chars 的一半。
 
 项目要求：

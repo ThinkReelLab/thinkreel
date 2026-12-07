@@ -12,7 +12,7 @@ import json
 from pydantic import Field
 
 from app.domain.values import Schema
-from app.domain.frame import Frame, compile_frame, expression_issues, frame_issues
+from app.domain.frame import Frame, compile_frame, expression_issues, frame_issues, normalize_frame_metadata
 from app.model.providers.image_error import confirmed_image_rejection
 from app.model.providers.text_output import TextOutputError
 from app.prompt import production as prompts
@@ -27,16 +27,19 @@ class ImagePromptRepair(Schema):
 
 
 def repaired_image_prompt(project, asset, repair, limit, *, script="", require_frame=False):
-    from app.server.service.reference_prompt_service import frame_sources
+    from app.server.service.reference_prompt_service import frame_anchor_candidates, frame_sources
     if repair.frame:
         if repair.frame.asset_id != asset.id:
             raise ValueError("参考图片修复计划对应了其他素材")
-        issues = frame_issues(repair.frame, frame_sources(project, asset, script))
+        sources = frame_sources(project, asset, script)
+        frame, metadata_repairs = normalize_frame_metadata(repair.frame, sources, frame_anchor_candidates(project))
+        issues = frame_issues(frame, sources)
         if issues:
             raise ValueError("参考图片修复画面计划有冲突：" + "；".join(issues))
-        prompt, omitted = compile_frame(repair.frame, limit)
-        return prompt, {"frame": repair.frame.model_dump(), "variation": "",
-                        "omitted_optional_fields": omitted, "scope": "text_contract"}
+        prompt, omitted = compile_frame(frame, limit)
+        return prompt, {"frame": frame.model_dump(), "variation": "",
+                        "omitted_optional_fields": omitted, "scope": "text_contract",
+                        "metadata_repairs": metadata_repairs}
     if require_frame:
         raise ValueError("修复响应缺少结构化单帧计划 frame")
     revised = repair.prompt.strip()
@@ -117,8 +120,9 @@ class ImageRecoveryOperations:
                         "rejection_code": record["error"]["code"],
                         "round": round_number, "max_prompt_chars": min(6000, spec.max_prompt_chars),
                     }
-                    from app.server.service.reference_prompt_service import frame_sources
+                    from app.server.service.reference_prompt_service import frame_anchor_candidates, frame_sources
                     content["sources"] = frame_sources(project, asset)
+                    content["anchor_candidates"] = frame_anchor_candidates(project)
                     content["frame"] = record.get("reference_contract", {}).get("frame")
                     repair_task = prompts.render("production/image_repair.md", request=json.dumps(
                                                  {"project": json.loads(prompts.context(project)),
