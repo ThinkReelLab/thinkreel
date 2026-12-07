@@ -65,6 +65,7 @@ bash bin/verify.sh
 | `verify_script_current_evidence.py` | 当前稿引文、待复核意见隔离、候选修订范围及回滚后真实问题保留 |
 | `verify_script_selection_flow.py` | 三稿选一、验收前门禁、换稿后续修、已收响应复用及会话接口到后台任务 |
 | `verify_wan_video.py` | 万相请求参数、价格、任务状态和未知提交/下载恢复 |
+| `verify_frame_contract.py` | 跨题材画面锚点、单帧契约、有界修订、变体复用、批次恢复、未知请求与单素材重置授权、图片请求一致性及模型字符限制 |
 
 执行前查看文件顶部说明与参数。容器验证会重启指定容器，MySQL 验证需要显式
 提供测试实例，SDK 检查需要对应可选依赖，浏览器检查需要 Playwright 和 Chrome。

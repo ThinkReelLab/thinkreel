@@ -17,6 +17,7 @@ from app.domain.entities import ScriptOptions
 from app.domain.errors import Pending, TextSubmissionUnconfirmed
 from app.model.call_logging import diagnostic_context
 from app.model.text_tasks import text_task
+from app.server.service.reference_prompt_service import contaminated_reference, fresh_record, variant_labels
 
 
 class StageOperations:
@@ -50,26 +51,45 @@ class StageOperations:
         await run_io(self.checkpoint, job, "三个初稿已就绪，请选择一个方向")
 
     async def image_stage(self, project, job, stage):
+        assets = [a for a in project.assets if stage != Stage.REFERENCES
+                  or not job.get("payload", {}).get("asset_ids")
+                  or a.id in job["payload"]["asset_ids"]]
+        if stage == Stage.VARIANTS:
+            affected = [a.id for a in assets if contaminated_reference(project, a)]
+            if affected:
+                await self.image_stage(project, {
+                    **job, "payload": {**job.get("payload", {}), "asset_ids": affected}}, Stage.REFERENCES)
+        await self.prepare_reference_prompts(project, job, assets, variants=stage == Stage.VARIANTS)
+        _, image_spec = self.settings.choose("image", project.brief)
         work = []
-        for asset in project.assets:
-            if stage == Stage.REFERENCES and job.get("payload", {}).get("asset_ids") \
-                    and asset.id not in job["payload"]["asset_ids"]:
-                continue
-            base = prompts.render("production/reference.md", visual=asset.visual_prompt,
-                                  invariants=asset.invariants, feedback=asset.feedback)
+        for asset in assets:
+            base, contract = self.reference_image_prompt(asset, image_spec.max_prompt_chars)
+            # #region debug-point A:reference-prompt
+            import os
+            if os.getenv("THINKREEL_DEBUG_REFERENCE"):
+                try:
+                    import json
+                    import urllib.request
+                    urllib.request.urlopen(urllib.request.Request(os.environ["THINKREEL_DEBUG_REFERENCE"], data=json.dumps({"sessionId": "reference-scene-drift", "runId": os.getenv("THINKREEL_DEBUG_RUN", "pre"), "hypothesisId": "A", "location": "image_stage", "msg": "[DEBUG] asset intent versus effective shared prompt", "data": {"asset": asset.id, "kind": asset.kind, "name": asset.name, "visual": asset.visual_prompt, "invariants": asset.invariants, "effective_prompt": base, "stored_prompt": asset.reference.get("prompt"), "status": asset.reference.get("status"), "provenance": asset.reference.get("provenance")}}, ensure_ascii=False).encode(), headers={"Content-Type": "application/json"}), timeout=1).close()
+                except Exception:
+                    pass
+            # #endregion
             if stage == Stage.REFERENCES:
+                if contract and fresh_record(asset.reference):
+                    asset.reference["reference_contract"] = contract
                 work.append((asset, asset.reference, base, "reference:" + asset.id,
                              "生成素材：" + asset.name))
             else:
                 while len(asset.variants) < project.brief.variants_per_asset:
                     asset.variants.append({})
                 for index, variant in enumerate(asset.variants):
-                    labels = (["Front close-up", "Side medium shot", "Full-body wide shot", "Backlit silhouette"]
-                              if project.brief.content_language == "en"
-                              else ["近景正面", "中景侧面", "远景全身", "逆光轮廓"])
+                    labels = variant_labels(asset.kind, project.brief.content_language == "en")
                     label = labels[index % 4]
                     variant["label"] = label
-                    work.append((asset, variant, base + f"。变体：{label}，保持上述特征。",
+                    prompt, contract = self.reference_image_prompt(asset, image_spec.max_prompt_chars, label)
+                    if contract and fresh_record(variant):
+                        variant["reference_contract"] = contract
+                    work.append((asset, variant, prompt,
                                  f"variant:{asset.id}:{index}", f"{asset.name} 变体 {index + 1}"))
         review_work = [(asset, record) for asset, record, *_ in work if record.get("status") != "ready"]
         work = iter(work)

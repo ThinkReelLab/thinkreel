@@ -12,7 +12,9 @@ import json
 from pydantic import Field
 
 from app.domain.values import Schema
+from app.domain.frame import Frame, compile_frame, expression_issues, frame_issues
 from app.model.providers.image_error import confirmed_image_rejection
+from app.model.providers.text_output import TextOutputError
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
 from app.utils.public_errors import public_error
@@ -20,9 +22,67 @@ from app.utils.public_errors import public_error
 
 class ImagePromptRepair(Schema):
     prompt: str = Field(min_length=1, max_length=6000)
+    # Optional only for replaying receipts from the previous response contract.
+    frame: Frame | None = None
+
+
+def repaired_image_prompt(project, asset, repair, limit, *, script="", require_frame=False):
+    from app.server.service.reference_prompt_service import frame_sources
+    if repair.frame:
+        if repair.frame.asset_id != asset.id:
+            raise ValueError("参考图片修复计划对应了其他素材")
+        issues = frame_issues(repair.frame, frame_sources(project, asset, script))
+        if issues:
+            raise ValueError("参考图片修复画面计划有冲突：" + "；".join(issues))
+        prompt, omitted = compile_frame(repair.frame, limit)
+        return prompt, {"frame": repair.frame.model_dump(), "variation": "",
+                        "omitted_optional_fields": omitted, "scope": "text_contract"}
+    if require_frame:
+        raise ValueError("修复响应缺少结构化单帧计划 frame")
+    revised = repair.prompt.strip()
+    if expression_issues(revised) or not revised or len(revised) > limit:
+        raise ValueError("旧参考图片修复表达包含多个时刻或超出模型限制，原响应已保留")
+    return revised, {"scope": "legacy_expression", "status": "pending"}
 
 
 class ImageRecoveryOperations:
+    async def prepare_image_repair(self, project, asset, state, task, limit, *, model_code=None, script=""):
+        request = state.get("frame_request")
+        if request is None:
+            request = {"task": task, "round": 1}
+            state["frame_request"] = request
+            await run_io(self.save, project)
+        while True:
+            failure = None
+            try:
+                repair = await self.text(project, request["task"], ImagePromptRepair,
+                                         {"prompt": asset.visual_prompt + "。采用原创服装与场景。"},
+                                         **({"model_code": model_code} if model_code else {}))
+                current = repair.model_dump()
+            except TextOutputError as error:
+                failure, current = error, {"received_output": error.output[-16000:]}
+            if failure is None:
+                try:
+                    result = repaired_image_prompt(
+                        project, asset, repair, limit, script=script,
+                        require_frame="只返回包含 prompt 与 frame 字段" in request["task"]
+                        and self.settings.mode != "mock")
+                except ValueError as error:
+                    failure = error
+            if failure is not None:
+                if request["round"] >= 2:
+                    request["issue"] = str(failure)
+                    await run_io(self.save, project)
+                    raise failure
+                request = {**request, "round": 2, "task": request["task"]
+                           + "\n仅修复画面契约错误，不改变题材与剧情；返回 prompt 与完整 frame："
+                           + json.dumps({"issue": str(failure), "current": current}, ensure_ascii=False)}
+                state["frame_request"] = request
+                await run_io(self.save, project)
+                continue
+            state.pop("frame_request", None)
+            return result
+
     async def image_with_recovery(self, project, job, asset, record, prompt, purpose, *,
                                   references=None, state_lock=None, repair_model_code=None):
         lock = state_lock if state_lock is not None else asyncio.Lock()
@@ -57,19 +117,25 @@ class ImageRecoveryOperations:
                         "rejection_code": record["error"]["code"],
                         "round": round_number, "max_prompt_chars": min(6000, spec.max_prompt_chars),
                     }
-                    repair_task = prompts.render("production/image_repair.md", request=prompts.context(project),
+                    from app.server.service.reference_prompt_service import frame_sources
+                    content["sources"] = frame_sources(project, asset)
+                    content["frame"] = record.get("reference_contract", {}).get("frame")
+                    repair_task = prompts.render("production/image_repair.md", request=json.dumps(
+                                                 {"project": json.loads(prompts.context(project)),
+                                                  "source": project.brief.source}, ensure_ascii=False),
                                                  content=json.dumps(content, ensure_ascii=False))
+                    if (record.get("status") == "adapting" and not record.get("frame_request")
+                            and any(c.get("schema") == "ImagePromptRepair" and c.get("status") == "submitting"
+                                    for c in project.text_cache.values())):
+                        from app.domain.errors import TextSubmissionUnconfirmed
+                        raise TextSubmissionUnconfirmed("旧图片修复请求待核实，不会因契约升级重发付费请求")
                     record["status"] = "adapting"
                     await run_io(self.save, project)
                     # 少数修复文本请求串行；共用项目锁，避免并发图片归档覆盖费用与文本缓存。
                     # Serialize the few repair text requests under the project lock to prevent concurrent image
                     # archiving from overwriting costs and text caches.
-                    repair = await self.text(project, repair_task, ImagePromptRepair,
-                                             {"prompt": current_prompt + "\n采用原创场景与服装，无商标、队徽或受保护图案。"},
-                                             **({"model_code": repair_model_code} if repair_model_code else {}))
-                    revised_prompt = repair.prompt.strip()
-                    if not revised_prompt or len(revised_prompt) > spec.max_prompt_chars:
-                        raise ValueError("图片自动适配提示词超出模型限制，请调整素材描述")
+                    revised_prompt, contract = await self.prepare_image_repair(
+                        project, asset, record, repair_task, spec.max_prompt_chars, model_code=repair_model_code)
                     if revised_prompt == current_prompt.strip():
                         raise ValueError("参考图片自动适配未产生有效修改，请调整素材描述或导入参考图")
                     attempts = list(recovery.get("attempts", []))
@@ -81,6 +147,7 @@ class ImageRecoveryOperations:
                     record["status"] = "repairing"
                     record.pop("error", None)
                     record["prompt"] = revised_prompt
+                    record["reference_contract"] = contract
                     await run_io(self.save, project)
                     current_prompt = revised_prompt
                 await run_io(self.checkpoint, job, asset.name + "：生成或恢复参考图片")

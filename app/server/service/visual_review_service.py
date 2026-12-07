@@ -71,7 +71,10 @@ class VisualReviewOperations:
             artifact["visual_review"] = await self.review_visual_media(
                 project, artifact, [{"id": asset.id, "time": None}],
                 {"kind": "reference", "name": asset.name, "type": asset.kind,
-                 "visual": asset.visual_prompt, "invariants": asset.invariants})
+                 "visual": asset.visual_prompt, "invariants": asset.invariants,
+                 "project": json.loads(prompts.context(project)), "source": project.brief.source,
+                 "intended_frame": artifact.get("prompt"),
+                 "contract": artifact.get("reference_contract")})
         else:
             artifact["visual_review"] = {"status": "pending", "reason": "没有可检查的实际图片"}
         await run_io(self.save, project)

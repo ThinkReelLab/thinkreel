@@ -27,6 +27,7 @@ from app.server.service.image_recovery_service import ImageRecoveryOperations
 from app.server.service.storyboard_capability_service import StoryboardCapabilityOperations
 from app.server.service.storyboard_plan_service import StoryboardPlanOperations
 from app.server.service.visual_review_service import VisualReviewOperations
+from app.server.service.reference_prompt_service import ReferencePromptOperations
 from app.domain.errors import Pending as Pending
 from datetime import datetime, timezone
 import json
@@ -83,7 +84,7 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
                         CreativeQualityOperations, ProductionPreflightOperations, SubtitleOperations, AudioExportOperations,
                         SpeechPlanOperations, ScriptRevisionOperations, StoryboardCapabilityOperations, ImageRecoveryOperations,
                         StoryboardPlanOperations, ModelSelectionOperations, VideoRemakeOperations, EditingOperations,
-                        VisualReviewOperations):
+                        VisualReviewOperations, ReferencePromptOperations):
     def __init__(self, storage, settings):
         self.storage = production_store(storage, settings)
         self.settings = settings
@@ -159,12 +160,14 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
         self.editable(project)
         self.unproduced(project)
         self.check_asset_reset(self.asset(project, asset_id), allow_paid_retry)
+        self.reset_reference_planning(project, self.asset(project, asset_id), allow_paid_retry)
         reference = await self.media.download(url, ".png")
         project = self.project(id)
         self.editable(project)
         self.unproduced(project)
         asset = self.asset(project, asset_id)
         self.check_asset_reset(asset, allow_paid_retry)
+        self.reset_reference_planning(project, asset, allow_paid_retry)
         asset.reference = {**reference, "status": "ready", "imported": True}
         asset.approved = False
         asset.variants = []
@@ -404,6 +407,7 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
             raise ValueError("请先生成或导入可用的关键参考素材")
         if not decision.approved:
             self.check_asset_reset(asset, decision.allow_paid_retry)
+            self.reset_reference_planning(project, asset, decision.allow_paid_retry)
             if decision.visual_prompt is not None:
                 if not decision.visual_prompt.strip():
                     raise ValueError("请填写素材画面描述")
@@ -435,6 +439,7 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
             raise ValueError("参考素材须为可由供应商访问的 HTTPS 图片 URL")
         asset = self.asset(project, asset_id)
         self.check_asset_reset(asset, allow_paid_retry)
+        self.reset_reference_planning(project, asset, allow_paid_retry)
         asset.reference = {"url": url, "status": "ready", "imported": True}
         asset.approved = False
         asset.variants = []

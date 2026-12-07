@@ -25,7 +25,7 @@ GENRE_TEMPLATES = {
     "production/script_review.md", "production/script_recheck.md",
 }
 CRAFT_TEMPLATES = GENRE_TEMPLATES | {
-    "production/script.md", "production/storyboard.md", "production/reference.md",
+    "production/script.md", "production/storyboard.md",
     "production/storyboard_plan_repair.md", "production/script_revision.md",
     "production/script_revision_repair.md",
 }

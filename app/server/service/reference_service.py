@@ -330,6 +330,8 @@ class ReferenceOperations:
                                "original_prompt": original.get("prompt") or asset.visual_prompt,
                                "rejection_code": shot.remote.get("error", {}).get("code"),
                                "max_prompt_chars": self.settings.models[payload["image_model"]].max_prompt_chars}
+                    from app.server.service.reference_prompt_service import frame_sources
+                    context["sources"] = frame_sources(project, asset, shot.visual)
                     if payload.get("quality_repair") and asset.kind == "scene":
                         context["reference_role"] = (
                             "只生成场景环境参考，保留已确认的地点、布景、主要道具和项目风格；"
@@ -340,15 +342,14 @@ class ReferenceOperations:
                                                 content=json.dumps(context, ensure_ascii=False))
                         slot["text_prompt"] = prompt
                         await run_io(self.save, project)
-                    repair = await self.text(project, prompt, ImagePromptRepair,
-                                             {"prompt": f"原创虚构角色与场景；项目视觉风格：{project.brief.style}。"
-                                                        + asset.visual_prompt},
-                                             model_code=payload["text_model"])
-                    revised = repair.prompt.strip()
+                    revised, contract = await self.prepare_image_repair(
+                        project, asset, slot, prompt, image_spec.max_prompt_chars,
+                        model_code=payload["text_model"], script=shot.visual)
                     if revised == context["original_prompt"].strip():
                         slot["unusable"] = True
                         raise ValueError("参考图片自动适配未产生有效修改，请调整素材描述或导入参考图")
                     slot["prompt"] = revised
+                    record["reference_contract"] = contract
                     # This generation is adaptation round one; at most one further image repair is allowed.
                     record["auto_repair"] = {"round": 1, "prompt": revised,
                                             "original_prompt": context["original_prompt"], "attempts": []}

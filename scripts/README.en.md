@@ -57,6 +57,7 @@ Neither orchestrator covers every script. These checks run separately:
 | `verify_script_current_evidence.py` | Current-draft quotations, pending-review isolation, revision scope, true issues retained after rollback |
 | `verify_script_selection_flow.py` | Three directions/one selection, acceptance gates, continued revision after switching, response reuse, session-to-job flow |
 | `verify_wan_video.py` | Wan parameters, prices, task states, unknown submission/download recovery |
+| `verify_frame_contract.py` | Topic/source anchors, single-frame contracts, bounded correction, variant reuse, batch recovery, unknown requests and single-asset reset authorization, request equality and model character limits |
 
 Read each file's introductory notes and arguments before execution. Container checks restart the named container; MySQL checks need an explicit test instance; SDK checks need their extras; browser checks need Playwright and Chrome.
 

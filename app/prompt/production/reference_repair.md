@@ -1,4 +1,9 @@
-为被视频服务拒绝的参考图重新设计创作表达，只返回包含 prompt 字段的 JSON。
+为被视频服务拒绝的参考图重新设计创作表达，只返回包含 prompt 与 frame 字段的 JSON。
+frame 遵循约定结构，分开写具体 subject、setting、当前单一时刻 state、composition、lighting、style、
+must_keep 与 evidence；evidence 的 source=asset/project/script，quote 逐字引用 sources 对应原文。
+frame 只写当前镜头的动作起点，不写运镜、声音、前后对照或完整动作过程。prompt 为同一计划的精简表达。
+subject_anchor 与 setting_anchor 用 source/quote 标明原文中的具体主体/地点，quote 须逐字出现在相应字段。
+必要身份、场所、当前状态与固定特征优先，合计尽量不超过 max_prompt_chars 的一半。
 
 项目要求：
 {request}

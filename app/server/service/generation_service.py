@@ -28,6 +28,7 @@ from app.model.providers.image_error import image_error_kind
 from app.model.text_tasks import current_text_task, text_task_spec, SCRIPT_REVIEW_TASKS, compatible_review_profile
 from app.model.provenance import account_signature, original_image_provenance
 from app.domain.narration import generated_audio
+from app.domain.frame import Frame, compile_frame
 from app.utils.public_errors import log_failure, public_error
 from app.server.service.budget_service import price_snapshot, settle
 
@@ -314,6 +315,12 @@ class GenerationOperations:
                 raise ValueError("参考图片被供应商拒绝；请先修改对应素材描述或导入参考图片，再继续制作")
             if not record.get("url"):
                 model_id, spec = self.settings.choose("image", project.brief)
+                contract = record.get("reference_contract", {})
+                if contract.get("frame"):
+                    expected, _ = compile_frame(Frame.model_validate(contract["frame"]), spec.max_prompt_chars,
+                                                contract.get("variation", ""))
+                    if prompt != expected:
+                        raise ValueError("图片请求与已校验画面计划不一致，尚未提交供应商")
                 if len(prompt) > spec.max_prompt_chars:
                     raise ValueError("图片提示词超过模型限制，请缩短素材描述")
                 self.reserve(project, model_id, spec, 1, purpose)

@@ -60,7 +60,10 @@ flowchart TD
   R -->|unaccepted| C
   R -->|accepted| E["Characters, scenes, motifs and props"]
   A -->|import complete script| E
-  E --> F["Reference images"]
+  E --> FP["Structured single-frame plans with source anchors"]
+  FP --> FC["Local validation and model-capacity compilation"]
+  FC -->|one bounded correction| FP
+  FC -->|validated| F["Reference images"]
   F -->|clear moderation rejection| FR["Bounded original-expression repair"]
   FR --> F
   F --> G{"Approve references"}
@@ -78,6 +81,81 @@ flowchart TD
   M --> O["Episode MP4 and SRT"]
   O --> T["Sound/subtitle editing and optional sampled-frame review"]
 ```
+
+## Structured reference-image contracts
+
+Asset descriptions explain why an asset is needed; image plans explain what one current frame
+shows. `Frame` in `app/domain/frame.py` separates subject, setting, single state, composition,
+lighting, style, indispensable details and source evidence. Subject and setting anchors must
+appear verbatim in both the stated source and their corresponding frame fields. Sources are
+assets in the same project, the project brief and selected script. Scenes may cite their project's
+characters and props; temporal labels in asset names need not be used as setting anchors.
+Unrelated project examples never become image instructions.
+
+`reference_prompt_service.py` owns batch planning, source validation and durable checkpoints.
+The domain compiler assembles instructions within the selected image model's character limit,
+without inventing story content or slicing sentence tails. Subject, setting, state, `must_keep`
+and variant constraints remain complete. Insufficient mandatory capacity triggers bounded plan
+revision; optional composition, lighting and style decoration is omitted as whole fields, with
+omissions recorded. Explicit scale, spatial and art requirements belong in `must_keep`.
+
+Primary references and variants reuse the same plan, with framing appropriate to characters,
+scenes, themes and metaphors. Image moderation and rejected video-input repairs return the
+same `Frame` and use the same compiler. Before reserving an image fee, the service compares
+the final prompt with its recorded contract. Old paid responses remain recoverable as
+`legacy_expression/pending`; they do not claim validation under the new contract.
+
+Original batch tasks, asset fingerprints and correction rounds are persisted in asset preparation.
+Received responses can be parsed locally. Schema errors, missing anchors, explicit temporal
+collages and mandatory capacity conflicts allow at most one consolidated correction.
+Unknown POSTs are never eligible for automatic resubmission. Subset continuation recovers
+the original batch before proceeding, without generating images outside the selected subset.
+Each batch contains at most four assets and respects the text model's output allowance.
+The output inventory explicitly lists asset IDs rather than inferring a count from script shots.
+Valid plans are checkpointed individually; corrections target only unresolved assets.
+Persistent inventory omissions in a received batch allow one split into single-asset tasks,
+each with at most one correction. Legacy terminal batches retain their receipts, reuse valid
+plans and recover through the same single-asset path. Persistent single-asset conflicts stop further requests.
+
+Generation state remains separate from quality:
+
+| State | What it establishes |
+| --- | --- |
+| `checks.status=validated / scope=text_contract` | Source anchors, explicit single-frame conflicts and compilation capacity were checked; actual pixels remain unverified |
+| Image `submitting/generated/ready` | Unknown request, saved URL or available media file |
+| `visual_review` | Actual-image checks when a vision model is configured; absent capability or uncertainty stays `pending` |
+| Asset `approved` | User approval to use the image |
+
+This structure reduces prompt contamination and information loss. It cannot guarantee that a
+model executes every spatial instruction, nor can a still reference validate video motion or
+final viewing quality. Actual-image review and user approval remain necessary. Code upgrades
+do not automatically replace approved assets, downstream storyboard work or unknown requests.
+
+This example validates and compiles locally without a paid model call:
+
+```python
+from app.domain.frame import Frame, compile_frame, frame_issues
+
+source = "A mothership hovers above city rooftops with a cold white armor seam."
+frame = Frame(
+    asset_id="ship", subject="A hovering mothership", setting="Above city rooftops",
+    state="The ship is stationary; rooftop pipes remain visible",
+    subject_anchor={"source": "project", "quote": "mothership"},
+    setting_anchor={"source": "project", "quote": "city rooftops"},
+    must_keep=["Visible clearance above the rooftops", "Ship occupies the upper two thirds"],
+    lighting="Cold white armor seam",
+    evidence=[{"source": "project", "quote": "cold white armor seam"}],
+)
+assert not frame_issues(frame, {"project": source})
+prompt, omitted = compile_frame(frame, 1000, variation="Low-angle view")
+assert len(prompt) <= 1000
+print(prompt)
+```
+
+Local integration check: `.venv/bin/python -m scripts.verify_frame_contract`.
+It covers topic isolation, source anchors, bounded schema/intent correction, batch continuation,
+unknown POST protection, variant reuse, request-contract equality and all configured image
+character limits. Verification scripts remain local according to repository policy.
 
 `production_stages.py` obtains the latest strategy note ordered by creation time/ID and injects it through `production.py`, up to 8,000 characters with a truncation marker. Save complete strategy versions so prior decisions are not lost. Services retrieve it; storage only queries. Note/template changes enter prompt fingerprints and cost estimation.
 

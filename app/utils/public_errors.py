@@ -13,6 +13,8 @@ from app.utils.diagnostics import exception_details
 
 DEFAULT_MESSAGE = "操作未完成，请稍后重试；已完成的内容会保留。"
 RULES = (
+    (r"参考图画面计划仍有明确冲突|参考图片修复画面计划有冲突|修复响应缺少结构化单帧计划",
+     "参考图计划经自动修订仍有冲突，已保留原素材与问题记录。请调整该素材的主体、场景或固定特征后继续；本次尚未提交新的图片请求。"),
     (r"草稿已保存，尚未通过验收",
      "剧本尚未通过验收，请查看剧本草稿中的具体问题；原稿和已完成修改已保留。"),
     (r"旧参考图优化方案已停用",
@@ -131,7 +133,8 @@ def public_error(value):
     import os
     if os.getenv("THINKREEL_DEBUG_SCRIPT") and ("草稿已保存" in str(value) or "剧本尚未" in str(value)):
         try:
-            import json, urllib.request
+            import json
+            import urllib.request
             urllib.request.urlopen(urllib.request.Request(os.environ["THINKREEL_DEBUG_SCRIPT"], data=json.dumps({"sessionId": "script-review-deadlock", "runId": os.getenv("THINKREEL_DEBUG_RUN", "pre"), "hypothesisId": "C", "location": "public_errors:classification", "msg": "[DEBUG] acceptance classification", "data": {"known_safe": str(value) in SAFE_MESSAGES, "sample": str(value)[:160]}}).encode(), headers={"Content-Type": "application/json"}), timeout=1).close()
         except Exception:
             pass
