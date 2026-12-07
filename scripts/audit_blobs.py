@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import URL, select
 
 from app.config.settings import Settings
-from app.storage.database.database_client import DatabaseClient
+from app.storage.database.client import Database
 from app.storage.database.schema import blobs, metadata
 
 
@@ -62,12 +62,12 @@ def main():
     settings = Settings(data_dir=args.data_dir, config=args.config)
     config = settings.persistence
     if config.metadata == "rds":
-        client = DatabaseClient.from_config(config.database, create_schema=False)
+        client = Database.from_config(config.database, create_schema=False)
     else:
         file = settings.data_dir / "studio.sqlite3"
         if not file.is_file():
             raise ValueError("数据库尚未初始化")
-        client = DatabaseClient(URL.create("sqlite", database=str(file)))
+        client = Database(URL.create("sqlite", database=str(file)))
     try:
         root = Path(config.media_path or settings.data_dir / "media") / "blobs"
         print(json.dumps(audit(client, root), ensure_ascii=False, indent=2))

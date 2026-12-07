@@ -73,7 +73,7 @@ bash bin/sql.sh status --data-dir /your/new/thinkreel
 bash bin/sql.sh upgrade --backend rds
 ```
 
-自动建库 SQL 在 `DatabaseClient.ensure_database()` 中动态生成，使用配置库名并安全转义；
+自动建库 SQL 在 `Database.ensure_database()` 中动态生成，使用配置库名并安全转义；
 如需手动建库，可修改 `mysql/create_database.sql` 两处 thinkreel 后执行：
 
 ```bash

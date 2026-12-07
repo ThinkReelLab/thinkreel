@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-ThinkReel-Commercial
 # Copyright (c) 2026 ThinkReel
 
-"""会话、记忆与图检查点的独立配置；密钥仅从环境变量读取。
+"""数据库、正文、缓存、媒体与图检查点配置；密钥仅从环境变量读取。
 
-Separate session, memory and graph checkpoint settings; read secrets only from environment
-variables.
+Database, content, cache, media and graph checkpoint settings; read secrets only from
+environment variables.
 """
 import os
 from typing import Literal
@@ -85,7 +85,7 @@ class ObjectMediaConfig(Schema):
         return self
 
 
-class PersistenceConfig(Schema):
+class StorageConfig(Schema):
     metadata: Literal["sqlite", "rds"] = "sqlite"
     content: Literal["sqlite", "opensearch"] = "sqlite"
     cache: Literal["local", "redis"] = "local"

@@ -1,4 +1,9 @@
-# 统一配置与持久化
+# 存储配置与数据组织
+
+存储实现统一位于 `app/storage/`：`Database` 提供 SQL 查询与事务，
+`Migrator` 管理数据库迁移，`Repository` 组合实体读写与正文存储。
+`app/config/storage_config.py` 中的 `StorageConfig` 校验连接、缓存、媒体和检查点设置；
+YAML 中继续使用 `persistence` 配置键，它是配置分组，不是另一套代码目录。
 
 `CONFIG` 指向 `config/studio.yaml`，统一管理模型、连接和媒体。本版本采用新的 SQL **1.0.0 基线**，
 支持 SQLite 与 **MySQL 8.0.16+**，不转换旧数据。初始化仅校验当前模型定义的表，
@@ -88,7 +93,7 @@ SQLite 与 MySQL 使用同一字段模型 `app/storage/database/schema.py`：
 SQLite `INTEGER PRIMARY KEY AUTOINCREMENT`）；业务标识为非空字符串并建立唯一约束。
 会话、消息、记忆分别使用 `session_id`、`message_id`、`memory_id`，
 消息的 `session_id` 外键引用会话的业务标识，正文 `blob_id` 外键引用原件的业务标识。
-API/领域对象中的 `id` 仍表示业务标识，由 DatabaseClient 映射；CAS、分页游标和搜索投影
+API/领域对象中的 `id` 仍表示业务标识，由 Database 映射；CAS、分页游标和搜索投影
 均使用稳定业务标识，自增主键由数据库分配，更新时不写入。
 聊天回合、事件、用量和模型配置各自使用独立业务标识，不再使用通用文档表。
 迁移历史表继续使用 `(app_name, profile, version)` 联合主键。

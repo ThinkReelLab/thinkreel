@@ -173,7 +173,7 @@ sequenceDiagram
 | 入口 | 行为 |
 | --- | --- |
 | `sql/mysql/create_database.sql` | 手动 CREATE DATABASE / USE 示例，不在自动迁移清单 |
-| `DatabaseClient.ensure_database()` | 根据配置的 database 动态生成 CREATE DATABASE IF NOT EXISTS；库存在则直接使用 |
+| `Database.ensure_database()` | 根据配置的 database 动态生成 CREATE DATABASE IF NOT EXISTS；库存在则直接使用 |
 | `bash bin/sql.sh upgrade --backend rds` | 确保库存在，取得迁移锁，执行 init.json |
 | `persistence.rds.create_schema: true` | 启动时执行同一建库/迁移链 |
 | SQLite Storage 启动 | 创建数据库文件，自动执行 SQLite 清单；SQLite 没有 CREATE DATABASE |

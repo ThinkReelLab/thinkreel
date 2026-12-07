@@ -28,10 +28,10 @@ from app.engine.subagents.definitions import subagent_registry
 from app.engine.cache import AgentCache
 from app.domain import Decision, Submit, Stage, ScriptRevision
 from app.server.service.production_estimate_service import production_estimate
-from app.protocol.base_event import BaseEvent
-from app.protocol.lifecycle_event import RunStartedEvent, RunFinishedEvent, RunErrorEvent
-from app.protocol.text_message_event import TextMessageContentEvent
-from app.protocol.tool_call_event import ToolCallStartEvent, ToolCallResultEvent
+from app.protocol.event import Event
+from app.protocol.lifecycle import RunStarted, RunFinished, RunError
+from app.protocol.text import TextContent
+from app.protocol.tool import ToolStart, ToolResult
 from app.context.memory_manager import MemoryManager
 from app.context.session_manager import SessionManager
 from app.context.session_memory_state import SessionUtils
@@ -93,7 +93,7 @@ class ChatRuntime:
         # Unfinished turns may have uncertain side effects at shutdown; do not replay them silently.
         for turn in await self.repository.query("chat_turns", filters={"status": "running"}):
             if turn["status"] == "running":
-                event = self.event(RunErrorEvent, turn["session_id"], turn["request"]["request_id"],
+                event = self.event(RunError, turn["session_id"], turn["request"]["request_id"],
                                    message="上次运行被中断。请查看项目状态后发送新消息继续。")
                 await self.streams.append(turn, event)
                 await self.streams.finish(turn, "interrupted")
@@ -538,7 +538,7 @@ class ChatRuntime:
             messages.append(HumanMessage(content=content))
             agent = await self.agents.get_or_create((session_id, model_id),
                 lambda: self.make_agent(session_id, model_id, spec))
-            await emit(RunStartedEvent, title="ThinkReel 正在处理")
+            await emit(RunStarted, title="ThinkReel 正在处理")
             config = {"recursion_limit": self.settings.chat_recursion_limit,
                 "configurable": {"thread_id": session_id}, "callbacks": [
                 ModelUsageCallback(self.service.storage, session_id, model_id, spec, self.settings.mode)]}
@@ -552,7 +552,7 @@ class ChatRuntime:
                 main = "tools:" not in namespace
                 main_model = main and event.get("metadata", {}).get("langgraph_node") == "model"
                 if kind == "on_tool_start":
-                    await emit(ToolCallStartEvent, toolCallId=event["run_id"], toolCallName=event["name"],
+                    await emit(ToolStart, toolCallId=event["run_id"], toolCallName=event["name"],
                          external={"input": data.get("input")})
                 elif kind == "on_tool_end":
                     output = data.get("output")
@@ -565,7 +565,7 @@ class ChatRuntime:
                     if main and hasattr(output, "tool_call_id"):
                         raw_msgs.append({"role": "tool", "content": str(body),
                             "tool_call_id": output.tool_call_id, "name": event["name"]})
-                    await emit(ToolCallResultEvent, toolCallId=event["run_id"], toolCallName=event["name"],
+                    await emit(ToolResult, toolCallId=event["run_id"], toolCallName=event["name"],
                          delta=str(body)[:100000],
                          toolCallStatus="Error" if tool_failed else "Success")
                     main_tool = main or (namespace.startswith("tools:") and "|" not in namespace)
@@ -574,12 +574,12 @@ class ChatRuntime:
                             "confirm_production", "update_narration", "update_episode_narration",
                             "configure_narration_voice", "switch_session_project", "recheck_native_dialogue",
                             "postprocess_media", "save_production_note"}:
-                        await emit(BaseEvent, type="STATE_SNAPSHOT", external=await self.snapshot(session_id))
+                        await emit(Event, type="STATE_SNAPSHOT", external=await self.snapshot(session_id))
                 elif kind == "on_tool_error":
                     failure = data.get("error")
                     log_failure(logger, failure if isinstance(failure, Exception) else ValueError(str(failure)),
                                 session_id=session_id, run_id=request.request_id, tool=event["name"])
-                    await emit(ToolCallResultEvent, toolCallId=event["run_id"], toolCallName=event["name"],
+                    await emit(ToolResult, toolCallId=event["run_id"], toolCallName=event["name"],
                                delta="本次操作未成功，请根据参数反馈调整，不能原样反复重试。",
                                toolCallStatus="Error")
                 elif kind == "on_chat_model_stream" and main_model:
@@ -587,7 +587,7 @@ class ChatRuntime:
                     text = chunk.content if chunk and isinstance(chunk.content, str) else ""
                     if text:
                         streamed.add(event["run_id"])
-                        await emit(TextMessageContentEvent, messageId=message_id, role="assistant",
+                        await emit(TextContent, messageId=message_id, role="assistant",
                              name="ThinkReel", delta=public_text(text))
                 elif kind == "on_chat_model_end":
                     output = data.get("output")
@@ -598,7 +598,7 @@ class ChatRuntime:
                         if text and not calls:
                             final_parts.append(text)
                             if event["run_id"] not in streamed:
-                                await emit(TextMessageContentEvent, messageId=message_id, role="assistant",
+                                await emit(TextContent, messageId=message_id, role="assistant",
                                      name="ThinkReel", delta=public_text(text))
                 elif kind == "on_chain_end" and not event.get("parent_ids"):
                     # 主动结束由中间件生成回复，没有 on_chat_model_end，需显式发送给界面。
@@ -610,7 +610,7 @@ class ChatRuntime:
                     if last and any(getattr(last, "additional_kwargs", {}).get(flag)
                                     for flag in ("thinkreel_step_budget", "thinkreel_repeat_guard")):
                         final_parts.append(last.content)
-                        await emit(TextMessageContentEvent, messageId=message_id, role="assistant",
+                        await emit(TextContent, messageId=message_id, role="assistant",
                                    name="ThinkReel", delta=last.content)
             answer = public_text("\n".join(final_parts) or "已处理，请查看制作结果。")
             result_files = []
@@ -621,11 +621,11 @@ class ChatRuntime:
             await self.sessions.add_session_message(session_id, "assistant",
                 {"response_content": answer, "raw_msgs": raw_msgs, "stream_task_id": turn["id"]},
                 message_id=message_id, model=model_id, attachments=result_files)
-            await emit(BaseEvent, type="STATE_SNAPSHOT", external=await self.snapshot(session_id))
-            await emit(RunFinishedEvent)
+            await emit(Event, type="STATE_SNAPSHOT", external=await self.snapshot(session_id))
+            await emit(RunFinished)
         except asyncio.CancelledError:
             status = "interrupted"
-            await emit(RunErrorEvent, message="运行被中断。请查看项目状态后发送新消息继续。")
+            await emit(RunError, message="运行被中断。请查看项目状态后发送新消息继续。")
             raise
         except Exception as exc:
             status = "failed"
@@ -633,7 +633,7 @@ class ChatRuntime:
                                    model_id=locals().get("model_id", request.model),
                                    provider=locals()["spec"].provider if "spec" in locals() else None)
             message = error_message(exc)
-            await emit(RunErrorEvent, message=message, external={"error_id": error_id})
+            await emit(RunError, message=message, external={"error_id": error_id})
             await self.sessions.add_session_message(session_id, "assistant",
                 {"response_content": message, "raw_msgs": raw_msgs,
                  "stream_task_id": turn["id"], "error_id": error_id},

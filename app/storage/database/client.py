@@ -14,9 +14,9 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.engine import make_url
 
-from app.persistence.errors import Conflict
-from app.persistence.database.migrator import DatabaseMigrator, MigrationError
-from app.persistence.database.schema import ENTITIES, business_key
+from app.storage.errors import Conflict
+from app.storage.database.migrator import Migrator, MigrationError
+from app.storage.database.schema import ENTITIES, business_key
 
 
 def missing_database(exc):
@@ -30,7 +30,7 @@ def valid_field(key):
     return key
 
 
-class DatabaseClient:
+class Database:
     def __init__(self, url, create_schema=False, **engine_options):
         url = make_url(url)
         if "db_psm" in url.query:
@@ -64,7 +64,7 @@ class DatabaseClient:
 
     def create_schema(self):
         self.ensure_database()
-        DatabaseMigrator(self.engine).upgrade()
+        Migrator(self.engine).upgrade()
 
     def ensure_database(self):
         if self.engine.dialect.name != "mysql":

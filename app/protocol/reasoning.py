@@ -5,11 +5,11 @@ from typing import Optional, Literal
 
 from pydantic import Field
 
-from app.protocol.base_event import BaseEvent
+from app.protocol.event import Event
 
 
-class ReasoningMessageStartEvent(BaseEvent):
-    """推理思考开始事件类，继承自BaseEvent
+class ReasoningStart(Event):
+    """推理思考开始事件类，继承自 Event
     {
       "type": "REASONING_MESSAGE_START",
       "timestamp": 1703123456789,
@@ -25,7 +25,7 @@ class ReasoningMessageStartEvent(BaseEvent):
       }
     }
 
-    Reasoning-start event extending BaseEvent; name and description describe the analysis, with
+    Reasoning-start event extending Event; name and description describe the analysis, with
     optional analysis type and complexity in external.
     """
     type: Literal['REASONING_MESSAGE_START'] = Field(default='REASONING_MESSAGE_START',
@@ -36,8 +36,8 @@ class ReasoningMessageStartEvent(BaseEvent):
     description: Optional[str] = Field(default=None, description="可选的推理思考描述")
 
 
-class ReasoningMessageContentEvent(BaseEvent):
-    """推理思考内容事件类，继承自BaseEvent
+class ReasoningContent(Event):
+    """推理思考内容事件类，继承自 Event
     {
       "type": "REASONING_MESSAGE_CONTENT",
       "timestamp": 1703123456790,
@@ -48,7 +48,7 @@ class ReasoningMessageContentEvent(BaseEvent):
       "delta": "首先，我需要分析用户的问题..."
     }
 
-    Reasoning-content event extending BaseEvent; delta carries the assistant's reasoning text.
+    Reasoning-content event extending Event; delta carries the assistant's reasoning text.
     """
     type: Literal['REASONING_MESSAGE_CONTENT'] = Field(default='REASONING_MESSAGE_CONTENT',
                                                        description="事件类型，固定为 'REASONING_MESSAGE_CONTENT'")
@@ -59,8 +59,8 @@ class ReasoningMessageContentEvent(BaseEvent):
     delta: str = Field(description="新增的推理思考内容片段")
 
 
-class ReasoningMessageEndEvent(BaseEvent):
-    """推理思考结束事件类，继承自BaseEvent
+class ReasoningEnd(Event):
+    """推理思考结束事件类，继承自 Event
     {
       "type": "REASONING_MESSAGE_END",
       "timestamp": 1703123456890,
@@ -70,7 +70,7 @@ class ReasoningMessageEndEvent(BaseEvent):
       "description": "AI助手的推理过程"
     }
 
-    Reasoning-end event extending BaseEvent; see the example payload above.
+    Reasoning-end event extending Event; see the example payload above.
     """
     type: Literal['REASONING_MESSAGE_END'] = Field(default='REASONING_MESSAGE_END',
                                                    description="事件类型，固定为 'REASONING_MESSAGE_END'")

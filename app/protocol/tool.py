@@ -5,11 +5,11 @@ from typing import Optional, Literal
 
 from pydantic import Field
 
-from app.protocol.base_event import BaseEvent
+from app.protocol.event import Event
 
 
-class ToolCallStartEvent(BaseEvent):
-    """工具调用开始事件类，继承自BaseEvent
+class ToolStart(Event):
+    """工具调用开始事件类，继承自 Event
     {
       "type": "TOOL_CALL_START",
       "timestamp": 1703123456789,
@@ -19,7 +19,7 @@ class ToolCallStartEvent(BaseEvent):
       "external": {}
     }
 
-    Tool-call start event extending BaseEvent; toolCallId identifies the call, toolCallName names
+    Tool-call start event extending Event; toolCallId identifies the call, toolCallName names
     the tool and parentMessageId links the message.
     """
     type: Literal['TOOL_CALL_START'] = Field(
@@ -31,8 +31,8 @@ class ToolCallStartEvent(BaseEvent):
     parentMessageId: Optional[str] = Field(default=None, description="可选的父消息ID")
 
 
-class ToolCallArgsEvent(BaseEvent):
-    """工具调用参数事件类，继承自BaseEvent
+class ToolArguments(Event):
+    """工具调用参数事件类，继承自 Event
     {
       "type": "TOOL_CALL_ARGS",
       "timestamp": 1703123456790,
@@ -43,7 +43,7 @@ class ToolCallArgsEvent(BaseEvent):
       "external": { }
     }
 
-    Tool-call arguments event extending BaseEvent; delta carries streamed argument fragments.
+    Tool-call arguments event extending Event; delta carries streamed argument fragments.
     """
     type: Literal['TOOL_CALL_ARGS'] = Field(
         default='TOOL_CALL_ARGS',
@@ -55,8 +55,8 @@ class ToolCallArgsEvent(BaseEvent):
     delta: str = Field(description="新增的参数内容片段（需要拼接）")
 
 
-class ToolCallResultEvent(BaseEvent):
-    """工具调用结果事件类，继承自BaseEvent
+class ToolResult(Event):
+    """工具调用结果事件类，继承自 Event
     {
       "type": "TOOL_CALL_RESULT",
       "timestamp": 1703123456890,
@@ -68,7 +68,7 @@ class ToolCallResultEvent(BaseEvent):
       "external": {}
     }
 
-    Tool-call result event extending BaseEvent; delta carries results and toolCallStatus reports the
+    Tool-call result event extending Event; delta carries results and toolCallStatus reports the
     outcome.
     """
     type: Literal['TOOL_CALL_RESULT'] = Field(
@@ -84,8 +84,8 @@ class ToolCallResultEvent(BaseEvent):
     )
 
 
-class ToolCallEndEvent(BaseEvent):
-    """工具调用结束事件类，继承自BaseEvent
+class ToolEnd(Event):
+    """工具调用结束事件类，继承自 Event
     {
       "type": "TOOL_CALL_END",
       "timestamp": 1703123456990,
@@ -95,7 +95,7 @@ class ToolCallEndEvent(BaseEvent):
       "external": {}
     }
 
-    Tool-call end event extending BaseEvent; see the example payload above.
+    Tool-call end event extending Event; see the example payload above.
     """
     type: Literal['TOOL_CALL_END'] = Field(
         default='TOOL_CALL_END',

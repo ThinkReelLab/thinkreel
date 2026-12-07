@@ -5,11 +5,11 @@ from typing import Optional, Literal
 
 from pydantic import Field
 
-from app.protocol.base_event import BaseEvent, StepStatusEnum
+from app.protocol.event import Event, StepStatus
 
 
-class RunStartedEvent(BaseEvent):
-    """运行开始事件类，继承自BaseEvent
+class RunStarted(Event):
+    """运行开始事件类，继承自 Event
     {
       "type": "RUN_STARTED",
       "timestamp": 1703123456789,
@@ -21,15 +21,15 @@ class RunStartedEvent(BaseEvent):
       }
     }
 
-    Run-start event extending BaseEvent; external can carry source and priority.
+    Run-start event extending Event; external can carry source and priority.
     """
     type: Literal['RUN_STARTED'] = Field(default='RUN_STARTED',
                                          description="事件类型，固定为 'RUN_STARTED'")
     title: Optional[str] = Field(default="", description="开始事件的说明")
 
 
-class RunFinishedEvent(BaseEvent):
-    """运行完成事件类，继承自BaseEvent
+class RunFinished(Event):
+    """运行完成事件类，继承自 Event
     {
       "type": "RUN_FINISHED",
       "timestamp": 1703123457890,
@@ -42,7 +42,7 @@ class RunFinishedEvent(BaseEvent):
       }
     }
 
-    Run-completion event extending BaseEvent; external can carry duration, status and output token
+    Run-completion event extending Event; external can carry duration, status and output token
     count.
     """
     type: Literal['RUN_FINISHED'] = Field(default='RUN_FINISHED',
@@ -50,8 +50,8 @@ class RunFinishedEvent(BaseEvent):
     total_token: int = Field(default=0, description="本轮对话消耗的总Token")
 
 
-class RunErrorEvent(BaseEvent):
-    """运行错误事件类，继承自BaseEvent
+class RunError(Event):
+    """运行错误事件类，继承自 Event
     {
       "type": "RUN_ERROR",
       "timestamp": 1703123458000,
@@ -66,7 +66,7 @@ class RunErrorEvent(BaseEvent):
       }
     }
 
-    Run-error event extending BaseEvent; message describes the failure, error carries its code and
+    Run-error event extending Event; message describes the failure, error carries its code and
     external provides tool/retry/category details.
     """
     type: Literal['RUN_ERROR'] = Field(default='RUN_ERROR',
@@ -75,8 +75,8 @@ class RunErrorEvent(BaseEvent):
     error: Optional[int] = Field(default=None, description="可选的错误代码")
 
 
-class StepStartedEvent(BaseEvent):
-    """步骤开始事件类，继承自BaseEvent
+class StepStarted(Event):
+    """步骤开始事件类，继承自 Event
     {
       "type": "STEP_STARTED",
       "timestamp": 1703123456789,
@@ -91,7 +91,7 @@ class StepStartedEvent(BaseEvent):
       }
     }
 
-    Step-start event extending BaseEvent; title and description explain the step, with optional
+    Step-start event extending Event; title and description explain the step, with optional
     input size and processing method in external.
     """
     type: Literal['STEP_STARTED'] = Field(default='STEP_STARTED',
@@ -100,8 +100,8 @@ class StepStartedEvent(BaseEvent):
     description: str = Field(description="步骤的描述信息")
 
 
-class StepFinishedEvent(BaseEvent):
-    """步骤完成事件类，继承自BaseEvent
+class StepFinished(Event):
+    """步骤完成事件类，继承自 Event
     {
       "type": "STEP_FINISHED",
       "timestamp": 1703123457890,
@@ -115,10 +115,10 @@ class StepFinishedEvent(BaseEvent):
       }
     }
 
-    Step-completion event extending BaseEvent; stepStatus reports the outcome, with execution time
+    Step-completion event extending Event; stepStatus reports the outcome, with execution time
     and result summary in external.
     """
     type: Literal['STEP_FINISHED'] = Field(default='STEP_FINISHED',
                                            description="事件类型，固定为 'STEP_FINISHED'")
-    stepStatus: StepStatusEnum = Field(description="步骤执行状态，可选值为 Processing、Success、Error")
+    stepStatus: StepStatus = Field(description="步骤执行状态，可选值为 Processing、Success、Error")
     description: str = Field(description="步骤的描述信息")

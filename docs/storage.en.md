@@ -1,4 +1,10 @@
-# Configuration and persistence
+# Storage configuration and data organization
+
+Storage implementations live in `app/storage/`: `Database` provides SQL queries and
+transactions, `Migrator` manages database migrations, and `Repository` composes entity
+access with content storage. `StorageConfig` in `app/config/storage_config.py` validates
+connections, cache, media and checkpoints. YAML retains the `persistence` key as a
+configuration group; it does not represent a separate code directory.
 
 `CONFIG` selects `config/studio.yaml` for models, connections and media. Local defaults use SQLite and local files. Cloud mode requires **RDS/MySQL, OpenSearch and object storage together**. Redis is optional and is not the business source of truth.
 

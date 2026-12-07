@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 
 from app.config.yaml_config_loader import YamlConfigLoader
-from app.storage.database.database_client import DatabaseClient
+from app.storage.database.client import Database
 from app.config.connections import database_config, persistence_connections
 
 
@@ -34,7 +34,7 @@ def main():
     content["endpoints"] = {}
     if args.include_persistence:
         content["persistence"] = persistence_connections(document)
-    database = DatabaseClient.from_config(database_config(document, config_store=True, url_env=args.url_env),
+    database = Database.from_config(database_config(document, config_store=True, url_env=args.url_env),
                                           create_schema=args.create_schema)
     try:
         try:

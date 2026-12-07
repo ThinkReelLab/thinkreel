@@ -121,7 +121,7 @@ Images/video/audio never enter OpenSearch. Historical filenames resolve through 
 | Entry | Behavior |
 | --- | --- |
 | `sql/mysql/create_database.sql` | Manual example outside the manifest |
-| `DatabaseClient.ensure_database()` | Safely quotes configured name for missing-database creation |
+| `Database.ensure_database()` | Safely quotes configured name for missing-database creation |
 | `bash bin/sql.sh upgrade --backend rds` | Ensures database, obtains lock and applies manifest |
 | `persistence.rds.create_schema:true` | Same chain at startup |
 | Local Storage startup | Creates SQLite file and applies manifest |

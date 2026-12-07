@@ -22,7 +22,25 @@ ThinkReel connects conversational planning to durable production services. The A
 | `frontend/src/`, `app/static/` | React/API/SSE state and wheel-bundled build artifacts |
 | `app/cli/` | POST API client |
 
-Services do not depend on FastAPI, Starlette, HTTP DTOs, routes or bootstrap. Agents import services without assembling an HTTP application. Generic Storage/DatabaseClient supplies queries, transactions, CAS and indexes; Service/Manager handles business normalization and paid-state rules.
+Protocol classes describe event meaning; module names identify each category:
+
+| Module | Main types and responsibilities |
+| --- | --- |
+| `app/protocol/event.py` | Shared `Event` fields; `EventType`, `MessageRole`, `MessageStatus`, `StepStatus` enums |
+| `app/protocol/lifecycle.py` | `RunStarted`, `RunFinished`, `RunError`, `StepStarted`, `StepFinished` |
+| `app/protocol/text.py` | `TextStart`, `TextContent`, `TextEnd` for text messages |
+| `app/protocol/reasoning.py` | `ReasoningStart`, `ReasoningContent`, `ReasoningEnd` for reasoning messages |
+| `app/protocol/intervention.py` | `InterventionStart`, `InterventionContent`, `InterventionEnd` for human intervention |
+| `app/protocol/tool.py` | `ToolStart`, `ToolArguments`, `ToolResult`, `ToolEnd` |
+| `app/protocol/artifact.py` | `Artifact` payload; `ArtifactStart`, `ArtifactContent`, `ArtifactEnd` transfer events |
+| `app/protocol/custom.py` | `Custom` extension events |
+| `app/protocol/serialization.py` | Event JSON generation, event sequences and text-delta merging |
+
+Python class names are not wire identifiers. Clients recognize events through the `type`
+field, including `RUN_STARTED`, `TEXT_MESSAGE_CONTENT` and `HIL_MESSAGE_START`.
+Fields, enum values and persisted event formats remain consistent.
+
+Services do not depend on FastAPI, Starlette, HTTP DTOs, routes or bootstrap. Agents import services without assembling an HTTP application. Generic Storage/Database supplies queries, transactions, CAS and indexes; Service/Manager handles business normalization and paid-state rules.
 
 `app.server.bootstrap:create_app --factory` is the formal entry; importing it does not create directories or connect to databases. `app.server.api:app` remains lazy compatibility. Lifecycle cleanup releases Worker/chat resources even on startup failure.
 

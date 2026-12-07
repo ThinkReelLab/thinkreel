@@ -12,7 +12,7 @@ from pathlib import Path
 
 from sqlalchemy import URL, create_engine
 
-from app.storage.database.migrator import DatabaseMigrator, MigrationError
+from app.storage.database.migrator import Migrator, MigrationError
 from app.config.connections import database_config, load_connection_document
 
 
@@ -33,19 +33,19 @@ def main():
             if args.action == "upgrade":
                 file.parent.mkdir(parents=True, exist_ok=True)
             engine = create_engine(URL.create("sqlite", database=str(file)), connect_args={"timeout": 30})
-            tool = DatabaseMigrator(engine, "sqlite", args.manifest)
+            tool = Migrator(engine, "sqlite", args.manifest)
             if args.action == "status" and not file.exists():
                 versions = [dict(version=item["version"], applied=False, checksum=item["checksum"])
                             for item in tool.versions]
                 print(json.dumps({"backend": args.backend, "initialized": False, "versions": versions}, indent=2))
                 return
         else:
-            from app.storage.database.database_client import DatabaseClient, missing_database
+            from app.storage.database.client import Database, missing_database
             config = database_config(load_connection_document(args.config),
                                      config_store=args.backend == "config", url_env=args.url_env)
-            database = DatabaseClient.from_config(config, create_schema=False)
+            database = Database.from_config(config, create_schema=False)
             engine = database.engine
-            tool = DatabaseMigrator(engine, manifest=args.manifest)
+            tool = Migrator(engine, manifest=args.manifest)
             if args.action == "upgrade":
                 database.ensure_database()
             else:

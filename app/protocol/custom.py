@@ -5,14 +5,14 @@ from typing import Optional, Literal, Any
 
 from pydantic import Field
 
-from app.protocol.base_event import BaseEvent
+from app.protocol.event import Event
 
 
-class CustomEvent(BaseEvent):
-    """自定义事件类，继承自BaseEvent
+class Custom(Event):
+    """自定义事件类，继承自 Event
     {"threadId":"th_1","runId":"run_1","timestamp":1749575567815,"type":"CUSTOM", delta: {type: "form", content: {Form格式的表单内容}}}
 
-    Custom event extending BaseEvent. The example carries a form payload in delta.content.
+    Custom event extending Event. The example carries a form payload in delta.content.
     """
     type: Literal['CUSTOM'] = Field(
         default='CUSTOM',

@@ -8,10 +8,10 @@ Local entry point sharing SQLAlchemy fields and transaction contracts with MySQL
 from sqlalchemy import URL
 
 from app.storage.errors import Conflict as Conflict
-from app.storage.database.database_client import DatabaseClient
+from app.storage.database.client import Database
 
 
-class Storage(DatabaseClient):
+class Storage(Database):
     def __init__(self, path):
         self.path = str(path)
         super().__init__(URL.create("sqlite", database=self.path), create_schema=True,

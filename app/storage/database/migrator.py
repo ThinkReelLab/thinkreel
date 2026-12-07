@@ -90,7 +90,7 @@ def split_sql(script):
     return statements
 
 
-class DatabaseMigrator:
+class Migrator:
     def __init__(self, engine, profile=None, manifest=None):
         self.engine = engine
         self.profile = profile or engine.dialect.name

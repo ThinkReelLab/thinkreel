@@ -13,6 +13,23 @@
 业务校验与制作规则位于 `app/server/service/`；`context` 通过存储接口读写数据，
 `protocol` 定义传输事件，事件生产与订阅由运行时和服务层负责。
 
+协议类按事件含义命名，模块名说明类别：
+
+| 模块 | 主要类型与职责 |
+| --- | --- |
+| `app/protocol/event.py` | `Event` 公共字段；`EventType`、`MessageRole`、`MessageStatus`、`StepStatus` 枚举 |
+| `app/protocol/lifecycle.py` | `RunStarted`、`RunFinished`、`RunError`、`StepStarted`、`StepFinished` |
+| `app/protocol/text.py` | `TextStart`、`TextContent`、`TextEnd`，传输文本消息 |
+| `app/protocol/reasoning.py` | `ReasoningStart`、`ReasoningContent`、`ReasoningEnd`，传输推理消息 |
+| `app/protocol/intervention.py` | `InterventionStart`、`InterventionContent`、`InterventionEnd`，传输人工介入消息 |
+| `app/protocol/tool.py` | `ToolStart`、`ToolArguments`、`ToolResult`、`ToolEnd` |
+| `app/protocol/artifact.py` | `Artifact` 产物数据；`ArtifactStart`、`ArtifactContent`、`ArtifactEnd` 传输事件 |
+| `app/protocol/custom.py` | `Custom` 扩展事件 |
+| `app/protocol/serialization.py` | 生成事件 JSON、串联事件序列与合并文本增量 |
+
+Python 类型名不作为传输标识。客户端按 `type` 字段识别 `RUN_STARTED`、
+`TEXT_MESSAGE_CONTENT`、`HIL_MESSAGE_START` 等事件；字段、枚举取值及持久事件格式保持一致。
+
 公开错误由 `app/utils/public_errors.py` 统一映射为用户文案；HTTP 异常处理器、
 Worker 和聊天运行时负责记录诊断及问题编号。`PublicRoute` 在 JSON 编码后的响应边界
 投影项目、任务及历史产物，不缓冲文件或 SSE；SSE 则在事件发送和重放边界执行投影。
@@ -284,7 +301,7 @@ mock 剧本仍为流程样例，创作品质须通过真实模型输出与人工
 服务层不依赖 FastAPI、Starlette、请求 DTO、路由或启动入口；Agent 只引用 server 下的 service，
 不会因复用业务服务而装配 HTTP 应用。每个业务服务仅在 `app/server/service` 保留一份实现。
 Repository/ProductionStore 组合调用正文与项目存储服务，底层数据库和对象存储客户端保持独立。
-domain 不依赖基础设施或 FastAPI；通用 Storage/DatabaseClient 只提供查询、事务、CAS 和索引原语，
+domain 不依赖基础设施或 FastAPI；通用 Storage/Database 只提供查询、事务、CAS 和索引原语，
 业务状态规范与校验由 Service/Manager 负责。对象存储 SDK 位于 persistence，文件清单和归档策略位于 server/service。
 异步制作阶段、生成结果保存和任务检查点通过 `app.server.service.async_io` 在线程执行同步 SQL/SDK，
 取消时等待在途 I/O 退出，保持付费前 submitting 落盘与停机锁的先后顺序。

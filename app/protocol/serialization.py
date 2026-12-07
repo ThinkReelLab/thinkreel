@@ -5,35 +5,35 @@ import uuid
 import json
 from collections.abc import Callable, AsyncGenerator
 
-from app.protocol.base_event import StepStatusEnum
-from app.protocol.custom_event import CustomEvent
-from app.protocol.lifecycle_event import RunStartedEvent, RunFinishedEvent, StepStartedEvent, StepFinishedEvent
-from app.protocol.text_message_event import TextMessageStartEvent, TextMessageContentEvent, TextMessageEndEvent
+from app.protocol.event import StepStatus
+from app.protocol.custom import Custom
+from app.protocol.lifecycle import RunStarted, RunFinished, StepStarted, StepFinished
+from app.protocol.text import TextStart, TextContent, TextEnd
 from app.utils.date_utils import get_current_timestamp_ms
 
 def generate_run_started_event(title: str, session_id, message_id, reasoning: bool = True):
-    return RunStartedEvent(
+    return RunStarted(
         title=title,
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         external={"reasoning": reasoning},
     ).model_dump_json()
 
 def generate_run_finished_event(session_id, message_id, total_tokens: int = 0):
-    return RunFinishedEvent(
+    return RunFinished(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         total_token=total_tokens,
         external={"reasoning": True}
     ).model_dump_json()
 
 def generate_step_started_event(session_id, message_id, step_id: str, title: str, description: str):
-    return StepStartedEvent(
+    return StepStarted(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         stepId=step_id, title=title,
         description=description
     ).model_dump_json()
 
-def generate_step_finished_event(session_id, message_id, step_id: str, step_status = StepStatusEnum.Success):
-    return StepFinishedEvent(
+def generate_step_finished_event(session_id, message_id, step_id: str, step_status = StepStatus.Success):
+    return StepFinished(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         stepId=step_id,
         description="",
@@ -41,13 +41,13 @@ def generate_step_finished_event(session_id, message_id, step_id: str, step_stat
     ).model_dump_json()
 
 def generate_text_start_event(session_id, message_id, name = ""):
-    return TextMessageStartEvent(
+    return TextStart(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(), name=name
     ).model_dump_json()
 
 def generate_text_end_event(session_id, message_id, name = ""):
-    return TextMessageEndEvent(
+    return TextEnd(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(), name=name
     ).model_dump_json()
@@ -55,19 +55,19 @@ def generate_text_end_event(session_id, message_id, name = ""):
 def generate_text_event(content, message_id, message_name, session_id, references: list | None = None):
     external = {"references": references} if references else None
 
-    text_start_event = TextMessageStartEvent(
+    text_start_event = TextStart(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(),
         name=message_name,
         external=external
     ).model_dump_json()
-    text_content_event = TextMessageContentEvent(
+    text_content_event = TextContent(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(),
         name=message_name,
         delta=content
     ).model_dump_json()
-    text_end_event = TextMessageEndEvent(
+    text_end_event = TextEnd(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(),
         name=message_name
@@ -78,7 +78,7 @@ def generate_text_event(content, message_id, message_name, session_id, reference
 
 def generate_custom_event(event_type, content, message_id, message_name, session_id,
                           streaming_mode=False, step_id="", external: dict = None, event_id: str = None):
-    form_event = CustomEvent(
+    form_event = Custom(
         threadId=session_id,
         runId=message_id,
         messageId=message_id,
@@ -100,7 +100,7 @@ def generate_custom_event(event_type, content, message_id, message_name, session
     yield form_event
 
 def generate_custom_answer(event_type, content, message_id, message_name, session_id, total_tokens: int = 0):
-    yield RunStartedEvent(
+    yield RunStarted(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         external={"reasoning": False}
     ).model_dump_json()
@@ -108,13 +108,13 @@ def generate_custom_answer(event_type, content, message_id, message_name, sessio
     for event in generate_custom_event(event_type, content, message_id, message_name, session_id):
         yield event
 
-    yield RunFinishedEvent(
+    yield RunFinished(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         total_token=total_tokens
     ).model_dump_json()
 
 def generate_text_answer(content, message_id, message_name, session_id, total_tokens: int = 0):
-    yield RunStartedEvent(
+    yield RunStarted(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         external={"reasoning": False}
     ).model_dump_json()
@@ -122,7 +122,7 @@ def generate_text_answer(content, message_id, message_name, session_id, total_to
     for event in generate_text_event(content, message_id, message_name, session_id):
         yield event
 
-    yield RunFinishedEvent(
+    yield RunFinished(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         total_token=total_tokens
     ).model_dump_json()
@@ -130,7 +130,7 @@ def generate_text_answer(content, message_id, message_name, session_id, total_to
 
 async def generate_text_event_from_producer(producer: Callable[[], AsyncGenerator[str, None]], message_id, message_name, session_id, references: list | None = None):
     external = {"references": references} if references else None
-    yield TextMessageStartEvent(
+    yield TextStart(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(),
         name=message_name,
@@ -138,21 +138,21 @@ async def generate_text_event_from_producer(producer: Callable[[], AsyncGenerato
     ).model_dump_json()
 
     async for chunk in producer():
-        yield TextMessageContentEvent(
+        yield TextContent(
             threadId=session_id, runId=message_id, messageId=message_id,
             timestamp=get_current_timestamp_ms(),
             name=message_name,
             delta=chunk
         ).model_dump_json()
 
-    yield TextMessageEndEvent(
+    yield TextEnd(
         threadId=session_id, runId=message_id, messageId=message_id,
         timestamp=get_current_timestamp_ms(),
         name=message_name
     ).model_dump_json()
 
 async def generate_text_answer_from_producer(producer: Callable[[], AsyncGenerator[str, None]], message_id, message_name, session_id, run_as_task: bool = False, total_tokens: int = 0):
-    yield RunStartedEvent(
+    yield RunStarted(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         external={"reasoning": run_as_task}
     ).model_dump_json()
@@ -160,7 +160,7 @@ async def generate_text_answer_from_producer(producer: Callable[[], AsyncGenerat
     async for event in generate_text_event_from_producer(producer, message_id, message_name, session_id):
         yield event
 
-    yield RunFinishedEvent(
+    yield RunFinished(
         threadId=session_id, runId=message_id, timestamp=get_current_timestamp_ms(),
         total_token=total_tokens
     ).model_dump_json()

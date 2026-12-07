@@ -47,7 +47,7 @@ bash bin/sql.sh status --data-dir /your/new/thinkreel
 bash bin/sql.sh upgrade --backend rds
 ```
 
-`status` creates nothing. RDS upgrades read YAML/.env. `DatabaseClient.ensure_database()` safely quotes the configured name; manual creation requires adapting both example database names:
+`status` creates nothing. RDS upgrades read YAML/.env. `Database.ensure_database()` safely quotes the configured name; manual creation requires adapting both example database names:
 
 ```bash
 mysql -h MYSQL_HOST -u MYSQL_USER -p < sql/mysql/create_database.sql

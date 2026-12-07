@@ -15,7 +15,7 @@ import tempfile
 
 from sqlalchemy import select
 
-from app.config.persistence_config import ObjectMediaConfig
+from app.config.storage_config import ObjectMediaConfig
 from app.storage.database.schema import blobs
 from app.storage.object_storage import ObjectStore
 from app.utils.time import now

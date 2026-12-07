@@ -8,7 +8,7 @@ from pathlib import Path
 
 from app.model.spec import ModelSpec as ModelSpec
 from app.model.catalog import ModelCatalog
-from app.config.persistence_config import PersistenceConfig
+from app.config.storage_config import StorageConfig
 from app.config.connections import persistence_connections
 from app.config.env_placeholders import ENV_PLACEHOLDER, resolve_placeholder
 
@@ -49,7 +49,7 @@ class Settings(ModelCatalog):
                     value[field] = resolve_placeholder(value[field])
             self.models[key] = ModelSpec.model_validate(value)
         super().__init__(self.models, self.mode, document.get("default_models"))
-        self.persistence = PersistenceConfig.model_validate(
+        self.persistence = StorageConfig.model_validate(
             persistence if persistence is not None else persistence_connections(document))
         self.api_token = os.getenv("API_TOKEN", "")
         self.max_inflight_projects = int(os.getenv("MAX_INFLIGHT_PROJECTS", "2"))

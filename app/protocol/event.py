@@ -7,7 +7,7 @@ from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 
-class EventTypeEnum(Enum):
+class EventType(Enum):
     """事件类型枚举，定义了系统中所有可能的事件类型
 
     Enumeration of all possible event types in the system.
@@ -106,7 +106,7 @@ class EventTypeEnum(Enum):
     CUSTOM = 'CUSTOM'
 
 
-class MessageRoleEnum(Enum):
+class MessageRole(Enum):
     """消息角色枚举，定义了消息发送者的角色类型
 
     Message role enumeration defining sender roles.
@@ -128,7 +128,7 @@ class MessageRoleEnum(Enum):
     CUSTOM = 'custom'
 
 
-class MessageStatusEnum(Enum):
+class MessageStatus(Enum):
     """消息状态枚举，定义了消息的处理状态
 
     Message status enumeration defining processing states.
@@ -147,7 +147,7 @@ class MessageStatusEnum(Enum):
     Error = 'Error'
 
 
-class StepStatusEnum(Enum):
+class StepStatus(Enum):
     """步骤状态枚举，定义了步骤的执行状态
 
     Step status enumeration defining execution states.
@@ -163,12 +163,12 @@ class StepStatusEnum(Enum):
     Error = 'Error'
 
 
-class BaseEvent(BaseModel):
+class Event(BaseModel):
     """基础事件类，包含所有事件的通用字段
 
     Base event containing fields shared by all events.
     """
-    type: str = Field(description="事件类型，使用 EventTypeEnum 枚举值")
+    type: str = Field(description="事件类型，使用 EventType 枚举值")
     threadId: str = Field(description="线程ID 会话线程的唯一标识符，用于区分不同的对话会话")
     runId: str = Field(description="运行ID 当前执行任务的唯一标识符")
     timestamp: int = Field(description="事件发生的时间戳（毫秒）")

@@ -5,7 +5,7 @@ from typing import Optional, Literal, Union
 
 from pydantic import Field, BaseModel
 
-from app.protocol.base_event import BaseEvent
+from app.protocol.event import Event
 
 # 定义子类型枚举
 # Define subtype enumeration.
@@ -14,7 +14,7 @@ LarkOfficeArtifactSubType = Literal['doc', 'docx', 'wiki', 'sheet', 'bitable']
 ImageArtifactSubType = Literal['url', 'base64']
 
 
-class ArtifactStartEvent(BaseEvent):
+class ArtifactStart(Event):
     """当开始传输文件时触发的事件。
     {
       "type": "ARTIFACT_START",
@@ -89,7 +89,7 @@ class Artifact(BaseModel):
     )
 
 
-class ArtifactContentEvent(BaseEvent):
+class ArtifactContent(Event):
     """文件内容事件
         当传输文件内容时触发的事件
         {
@@ -111,25 +111,25 @@ class ArtifactContentEvent(BaseEvent):
 
         字段说明：
         - type: 事件类型，固定为 'ARTIFACT_CONTENT'，必填
-        - threadId: 线程ID，必填（继承自 BaseEvent）
-        - runId: 运行ID，必填（继承自 BaseEvent）
-        - stepId: 步骤ID，可选（继承自 BaseEvent）
-        - timestamp: 事件发生的时间戳（毫秒），必填（继承自 BaseEvent）
+        - threadId: 线程ID，必填（继承自 Event）
+        - runId: 运行ID，必填（继承自 Event）
+        - stepId: 步骤ID，可选（继承自 Event）
+        - timestamp: 事件发生的时间戳（毫秒），必填（继承自 Event）
         - parentMessageId: 可选的父消息ID，可选
         - delta: 文件对象，包含完整的文件信息，必填
-        - external: 可选的扩展字段，用于存储额外的自定义数据，可选（继承自 BaseEvent）
+        - external: 可选的扩展字段，用于存储额外的自定义数据，可选（继承自 Event）
 
     File content event emitted while transferring file content; see the payload example above.
 
     Fields:
     - type: Required, fixed to ARTIFACT_CONTENT.
-    - threadId: Required thread ID inherited from BaseEvent.
-    - runId: Required run ID inherited from BaseEvent.
-    - stepId: Optional step ID inherited from BaseEvent.
-    - timestamp: Required event time in milliseconds inherited from BaseEvent.
+    - threadId: Required thread ID inherited from Event.
+    - runId: Required run ID inherited from Event.
+    - stepId: Optional step ID inherited from Event.
+    - timestamp: Required event time in milliseconds inherited from Event.
     - parentMessageId: Optional parent message ID.
     - delta: Required file object with complete file information.
-    - external: Optional custom extension fields inherited from BaseEvent.
+    - external: Optional custom extension fields inherited from Event.
     """
 
     type: Literal['ARTIFACT_CONTENT'] = Field(
@@ -145,7 +145,7 @@ class ArtifactContentEvent(BaseEvent):
     )
 
 
-class ArtifactEndEvent(BaseEvent):
+class ArtifactEnd(Event):
     """文件传输结束事件
     当文件传输完成时触发的事件
     {
@@ -165,23 +165,23 @@ class ArtifactEndEvent(BaseEvent):
 
     字段说明：
     - type: 事件类型，固定为 'ARTIFACT_END'，必填
-    - threadId: 线程ID，必填（继承自 BaseEvent）
-    - runId: 运行ID，必填（继承自 BaseEvent）
-    - stepId: 步骤ID，可选（继承自 BaseEvent）
-    - timestamp: 事件发生的时间戳（毫秒），必填（继承自 BaseEvent）
+    - threadId: 线程ID，必填（继承自 Event）
+    - runId: 运行ID，必填（继承自 Event）
+    - stepId: 步骤ID，可选（继承自 Event）
+    - timestamp: 事件发生的时间戳（毫秒），必填（继承自 Event）
     - parentMessageId: 可选的父消息ID，可选
-    - external: 可选的扩展字段，用于存储额外的自定义数据，可选（继承自 BaseEvent）
+    - external: 可选的扩展字段，用于存储额外的自定义数据，可选（继承自 Event）
 
     File transfer completion event; see the payload example above.
 
     Fields:
     - type: Required, fixed to ARTIFACT_END.
-    - threadId: Required thread ID inherited from BaseEvent.
-    - runId: Required run ID inherited from BaseEvent.
-    - stepId: Optional step ID inherited from BaseEvent.
-    - timestamp: Required event time in milliseconds inherited from BaseEvent.
+    - threadId: Required thread ID inherited from Event.
+    - runId: Required run ID inherited from Event.
+    - stepId: Optional step ID inherited from Event.
+    - timestamp: Required event time in milliseconds inherited from Event.
     - parentMessageId: Optional parent message ID.
-    - external: Optional custom extension fields inherited from BaseEvent.
+    - external: Optional custom extension fields inherited from Event.
     """
 
     type: Literal['ARTIFACT_END'] = Field(

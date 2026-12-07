@@ -5,11 +5,11 @@ from typing import Optional, Literal
 
 from pydantic import Field
 
-from app.protocol.base_event import BaseEvent
+from app.protocol.event import Event
 
 
-class HILMessageStartEvent(BaseEvent):
-    """HIL消息开始事件类，继承自BaseEvent
+class InterventionStart(Event):
+    """人工介入消息开始事件类，继承自 Event
     {
       "type": "HIL_MESSAGE_START",
       "timestamp": 1703123456789,
@@ -19,7 +19,7 @@ class HILMessageStartEvent(BaseEvent):
       "description": "需要人工干预的消息"
     }
 
-    HIL message start event extending BaseEvent; see the example payload above.
+    Human-intervention message start event extending Event; see the example payload above.
     """
     type: Literal['HIL_MESSAGE_START'] = Field(
         default='HIL_MESSAGE_START',
@@ -34,8 +34,8 @@ class HILMessageStartEvent(BaseEvent):
     description: Optional[str] = Field(default=None, description="可选的消息描述")
 
 
-class HILMessageContentEvent(BaseEvent):
-    """HIL消息内容事件类，继承自BaseEvent
+class InterventionContent(Event):
+    """人工介入消息内容事件类，继承自 Event
     {
       "type": "HIL_MESSAGE_CONTENT",
       "timestamp": 1703123456790,
@@ -46,7 +46,7 @@ class HILMessageContentEvent(BaseEvent):
       "delta": "请"
     }
 
-    HIL message content event extending BaseEvent; delta carries the streamed content.
+    Human-intervention message content event extending Event; delta carries the streamed content.
     """
     type: Literal['HIL_MESSAGE_CONTENT'] = Field(
         default='HIL_MESSAGE_CONTENT',
@@ -62,8 +62,8 @@ class HILMessageContentEvent(BaseEvent):
     delta: str = Field(description="新增的文本内容片段")
 
 
-class HILMessageEndEvent(BaseEvent):
-    """HIL消息结束事件类，继承自BaseEvent
+class InterventionEnd(Event):
+    """人工介入消息结束事件类，继承自 Event
     {
       "type": "HIL_MESSAGE_END",
       "timestamp": 1703123456890,
@@ -73,7 +73,7 @@ class HILMessageEndEvent(BaseEvent):
       "description": "需要人工干预的消息"
     }
 
-    HIL message end event extending BaseEvent; see the example payload above.
+    Human-intervention message end event extending Event; see the example payload above.
     """
     type: Literal['HIL_MESSAGE_END'] = Field(
         default='HIL_MESSAGE_END',

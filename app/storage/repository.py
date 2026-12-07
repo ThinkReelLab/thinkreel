@@ -12,7 +12,7 @@ from pathlib import Path
 
 from app.server.service.async_io import run_io
 from app.server.service.content_service import BlobService, ContentService, canonical, row_envelope, search_references
-from app.storage.database.database_client import DatabaseClient
+from app.storage.database.client import Database
 from app.storage.cache.redis_client import RedisClient
 from app.storage.errors import Conflict
 from app.storage.index_outbox import IndexOutbox
@@ -180,7 +180,7 @@ class Repository:
 def create_repository(settings, local_storage=None):
     config = settings.persistence
     if config.metadata == "rds":
-        metadata = DatabaseClient.from_config(config.database)
+        metadata = Database.from_config(config.database)
     elif local_storage is not None:
         metadata = local_storage
     else:
