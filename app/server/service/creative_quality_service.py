@@ -18,11 +18,12 @@ from app.model.providers.text_output import TextOutputError
 from app.server.service.quality_direction_service import QualityDirectionOperations
 from app.server.service.quality_verification_service import QualityVerificationOperations
 from app.server.service.speech_beat_service import ensure_speech_beats, canonical_video_prompt, beat_window
+from app.server.service.script_gate_service import script_gate_findings
 from app.server.service.script_closure_service import (
     evidence_matches, quoted_fragments, same_issue, direction_key, direction_for_draft, script_advisory_reason,
     verdict_input, script_scope, current_script_evidence, same_script_input,
-    script_repair_batches, script_revision_effects, script_edit_scope, scoped_script_edit,
-    script_review_excerpt, widen_bilingual_subtitles)
+    script_repair_batches, script_revision_effects, script_edit_scope, scoped_script_edit, script_patch_conflicts,
+    script_review_excerpt, widen_bilingual_subtitles, freeze_defect)
 
 
 class ScriptRevisionError(ValueError):
@@ -911,9 +912,9 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         script_directions = content.get("script_repair_directions", [])
         script_review = script_reasoning and not content.get("confirmed", {}).get("technical_review_contract")
         contract = content.get("script_review_contract")
-        current_verdicts = script_review and contract in {4, 5, 6, 7, 8, 9, 10}
-        bounded_review = script_review and contract in {5, 6, 7, 8, 9, 10}
-        targeted_evidence = script_review and contract == 10
+        current_verdicts = script_review and contract in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+        bounded_review = script_review and contract in {5, 6, 7, 8, 9, 10, 11, 12, 13}
+        targeted_evidence = script_review and contract in {10, 11, 12, 13}
         recheck = bool(script_directions) or current_text_task.get() == "script_recheck"
         review_task = ("script_recheck" if recheck else "script_review") if script_review else (
             "script" if script_reasoning else "default")
@@ -959,7 +960,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 "以前已解决的方向只在原缺陷真实复发时标 unresolved，不能借该编号报告别的问题。"
                 "固定时间的揭示与较早的不可辨轮廓是不同事件；不因景别变化本身要求连续运镜，"
                 "除非当前文本没有可辨认的空间或身份线索，或违反明确的制作要求。")
-        if script_review and contract in {8, 9, 10}:
+        if script_review and contract in {8, 9, 10, 11, 12, 13}:
             prompt += (
                 "\n首审逐候选核完明确制作约束、全篇因果、相邻镜头、声音与字幕时间、结尾兑现，"
                 "同一根因导致的正文和梗概冲突合成一条，说明必须同步处理的字段。"
@@ -968,7 +969,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 "若原问题仍不存在，引用当前替代动作或衔接段落证明。")
             if content.get("context", {}).get("selected_direction"):
                 prompt += "\n核对已选方向的核心承诺、叙事路径与结尾是否兑现；样稿是方向参考，允许等效表述。"
-        if script_review and contract in {9, 10}:
+        if script_review and contract in {9, 10, 11, 12, 13}:
             prompt += (
                 "\n已在 direction_checks 报告的未解决问题，不要再写入 issues。"
                 "复审按正文标明的时间段分别计算动作和展示的起止；镜头横移时仍可展示，"
@@ -980,6 +981,14 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 "没有镜头编号时引用受影响段落。人物动机与因果分别引用铺垫及其结果，"
                 "结尾兑现同时核对承诺和实际结尾。连带修改梗概、开场钩子或结尾钩子时写明字段。"
                 "维度评价只作总结；需要阻止验收的缺陷必须单列在 issues。")
+        if script_review and contract in {11, 12, 13}:
+            prompt += prompts.SCRIPT_STAGE_BOUNDARY_GUIDANCE
+        if script_review and contract == 13:
+            prompt += (
+                "\noriginal_defect 是本问题不可变的历史定义，其引文不代表当前正文。"
+                "只检验该原缺陷现在是否仍存在，不能借同一编号要求别的改动；"
+                "当前 evidence/fix 是后续观察和建议，若已偏离 original_defect，按原缺陷裁决。"
+                "程序校验明确制作约束；创作评价必须说明当前具体问题，不用个人拍法代替用户要求。")
         if directions:
             prompt += (
                 "\n本次为按优化方向逐镜修改后的复查。对 repair_directions 中每个 direction_id，"
@@ -1015,7 +1024,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         def advisory(data):
             return script_advisory_reason(
                 data, content["draft"], requirements, match_cut_reveal=current_verdicts,
-                fixed_cut=contract in {7, 8, 9, 10}, mechanical_checks=contract in {9, 10})
+                fixed_cut=contract in {7, 8, 9, 10, 11, 12, 13}, mechanical_checks=contract in {9, 10, 11, 12, 13},
+                stage_boundary=contract in {11, 12, 13})
 
         if script_review:
             # Consume paid/raw request identities first. Only fresh requests use
@@ -1080,7 +1090,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                         issue.severity in {"major", "blocker"}
                         and not advisory(issue.model_dump())
                         and same_issue(direction, issue.model_dump(), content["draft"],
-                                       same_current_quotes=contract in {9, 10})
+                                       same_current_quotes=contract in {9, 10, 11}, shot_blocks=contract == 11)
                         for issue in result.issues):
                     invalid.append(direction)
                     invalid_issues.extend(
@@ -1088,7 +1098,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                         if issue.severity in {"major", "blocker"}
                         and not advisory(issue.model_dump())
                         and same_issue(direction, issue.model_dump(), content["draft"],
-                                       same_current_quotes=contract in {9, 10})
+                                       same_current_quotes=contract in {9, 10, 11}, shot_blocks=contract == 11)
                         and issue not in invalid_issues)
             if invalid or invalid_issues:
                 error = TextOutputError("剧本审稿证据过期或销项判断冲突", result.model_dump_json(), {})
@@ -1438,27 +1448,45 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         # Old same-job recovery must replay exact paid inputs before changing
         # direction identities; new continuations use canonical identities.
         same_job = project.script_draft.get("job_id") == job["id"]
-        version = project.script_draft.get("closure_version") if same_job else 10
-        legacy_replay = is_script and same_job and version not in {2, 3, 4, 5, 6, 7, 8, 9, 10}
-        bound_verdicts = is_script and version in {3, 4, 5, 6, 7, 8, 9, 10}
-        current_verdicts = is_script and version in {4, 5, 6, 7, 8, 9, 10}
-        bounded_review = is_script and version in {5, 6, 7, 8, 9, 10}
-        coordinated_repair = is_script and version in {6, 7, 8, 9, 10}
-        require_verified_gain = is_script and version in {8, 9, 10}
-        mechanical_checks = is_script and version in {9, 10}
-        localized_repair = is_script and version == 10
+        version = project.script_draft.get("closure_version") if same_job else 13
+        legacy_replay = is_script and same_job and version not in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+        bound_verdicts = is_script and version in {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+        current_verdicts = is_script and version in {4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+        bounded_review = is_script and version in {5, 6, 7, 8, 9, 10, 11, 12, 13}
+        coordinated_repair = is_script and version in {6, 7, 8, 9, 10, 11, 12, 13}
+        require_verified_gain = is_script and version in {8, 9, 10, 11, 12, 13}
+        mechanical_checks = is_script and version in {9, 10, 11, 12, 13}
+        localized_repair = is_script and version in {10, 11, 12, 13}
+        stage_boundary = is_script and version in {11, 12, 13}
+        semantic_review = is_script and version in {12, 13}
+        separated_gates = is_script and version == 13
         local_subtitle_changes = []
+        original_defects = {}
+        if semantic_review:
+            # Recover definitions before previous reviewers refreshed observations.
+            # Read receipts only; never rewrite their paid input or checkpoint.
+            for cache in sorted(project.text_cache.values(), key=lambda c: c.get("submitted_at", "")):
+                checkpoint = cache.get("script_checkpoint") or {}
+                for direction in checkpoint.get("unresolved_issues", []) + checkpoint.get("resolved_issues", []):
+                    if isinstance(direction, dict) and direction.get("direction_id"):
+                        original_defects.setdefault(direction["direction_id"],
+                                                    direction.get("original_defect", direction))
+
+        def stable_defect(direction):
+            return freeze_defect(direction, original_defects.get(direction["direction_id"])) if semantic_review else direction
 
         def matching_issue(left, right, draft):
-            return same_issue(left, right, draft, same_current_quotes=mechanical_checks)
+            return same_issue(left, right, draft, same_current_quotes=mechanical_checks,
+                              shot_blocks=stage_boundary)
 
         def advisory(direction, draft):
             return script_advisory_reason(
                 direction, draft, requirements, match_cut_reveal=current_verdicts,
-                fixed_cut=version in {7, 8, 9, 10}, mechanical_checks=mechanical_checks)
+                fixed_cut=version in {7, 8, 9, 10, 11, 12, 13}, mechanical_checks=mechanical_checks,
+                stage_boundary=stage_boundary)
 
         def normalize_script_subtitles(value, round_number):
-            if not is_script or version not in {7, 8, 9, 10} or prepare_revision is not None:
+            if not is_script or version not in {7, 8, 9, 10, 11, 12, 13} or prepare_revision is not None:
                 return value
             draft = value.model_dump()
             changes = widen_bilingual_subtitles(draft, requirements, allow_rationale=allow_draft_metadata)
@@ -1480,6 +1508,36 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         def actionable_directions():
             return [d for d in repair_directions.values()
                     if not current_verdicts or not d.get("verification_required")]
+
+        def synchronize_script_gates(current):
+            if not separated_gates:
+                return
+            # A model cannot create or clear a program-owned gate.
+            for mapping in (repair_directions, resolved_directions):
+                for key in list(mapping):
+                    if mapping[key].get("hard_gate"):
+                        mapping.pop(key)
+            repair_directions.update(script_gate_findings(project.brief, current.model_dump()))
+
+        async def record_script_quality(current, rounds, *, review_pending=False):
+            gates = script_gate_findings(project.brief, current.model_dump())
+            for candidate in current.candidates:
+                for episode in candidate.episodes:
+                    scoped = {"candidates": [candidate.model_dump()]}
+                    suggestions = [deepcopy(d) for d in repair_directions.values()
+                                   if not d.get("hard_gate") and (
+                                       not script_scope(d, current.model_dump())[0]
+                                       or candidate.id in script_scope(d, scoped)[0])
+                                   and (not script_scope(d, scoped)[1]
+                                        or str(episode.number) in script_scope(d, scoped)[1])]
+                    project.script_quality.setdefault(candidate.id, {})[str(episode.number)] = {
+                        "status": "review" if suggestions or review_pending else "ready",
+                        "stage_ready": not bool(gates),
+                        "review_pending": review_pending,
+                        "suggestions": suggestions, "rounds": rounds,
+                        "script_fingerprint": hashlib.sha256(episode.model_dump_json().encode()).hexdigest(),
+                    }
+            await run_io(self.save, project)
 
         def track_issues(current_review):
             current_draft = result.model_dump()
@@ -1507,7 +1565,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                     continue
                 if key not in repair_directions:
                     resolved_directions.pop(key, None)
-                    repair_directions[key] = {"direction_id": key, **data}
+                    repair_directions[key] = stable_defect({"direction_id": key, **data})
                 elif not legacy_replay:
                     # Keep the identity, refresh current evidence and recommendation.
                     severity = ("blocker" if repair_directions[key]["severity"] == "blocker"
@@ -1587,6 +1645,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                         repair_directions[direction_id]["fix"] = matches[0].fix
             track_issues(current_review)
             deduplicate_directions(current)
+            synchronize_script_gates(current)
 
         def still_verified(direction, draft):
             identity = direction.get("verified_input")
@@ -1740,6 +1799,9 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                         if trial_receipt:
                             resume["trial_receipt"] = trial_receipt
         if is_script:
+            if semantic_review:
+                for direction in [*repair_directions.values(), *resolved_directions.values()]:
+                    stable_defect(direction)
             if current_verdicts:
                 draft = result.model_dump()
                 for direction in repair_directions.values():
@@ -1800,6 +1862,12 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                           "mock": self.settings.mode == "mock"})
             await run_io(self.checkpoint, job, message)
             if is_script:
+                if separated_gates and not isinstance(error, TextSubmissionUnconfirmed):
+                    synchronize_script_gates(result)
+                    await record_script_quality(result, 0, review_pending=True)
+                    if not any(d.get("hard_gate") for d in repair_directions.values()):
+                        await run_io(self.checkpoint, job, scope + "：创作评价暂未完成，已保留剧本及待复核记录，可继续制作")
+                        return result
                 await retain_unaccepted(scope + f"：审稿{reason}，草稿已保存，尚未通过验收", 0)
             return result
         original = result.model_dump()
@@ -1845,7 +1913,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                     if coordinated_repair:
                         repair_batches = script_repair_batches(result.model_dump(), writer_directions)
                 if localized_repair:
-                    edit_scope = script_edit_scope(result.model_dump(), writer_directions)
+                    edit_scope = script_edit_scope(result.model_dump(), writer_directions,
+                                                   shot_blocks=stage_boundary)
                     allowed_candidates = set(edit_scope)
                     if writer_directions and not any(
                             allow_draft_metadata and item["rationale"]
@@ -1991,6 +2060,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                                     patch_prompt += (
                                         "\n仅修改已确认缺陷所在的候选，其他候选保持原样。可修改候选："
                                         + json.dumps(sorted(allowed_candidates), ensure_ascii=False))
+                            if stage_boundary:
+                                patch_prompt += prompts.SCRIPT_STAGE_BOUNDARY_GUIDANCE
                             if edit_scope is not None:
                                 patch_prompt += (
                                     "\n补丁回传修改后的完整正文，但只编辑存在已核实问题的镜头或引用所在段落；"
@@ -2000,9 +2071,25 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                             with text_task("script"):
                                 patches = await self.text(
                                     project, patch_prompt, prompts.ScriptRevision, {"patches": []})
+                            conflicts = (script_patch_conflicts(
+                                result.model_dump(), patches.model_dump(), edit_scope) if stage_boundary else [])
+                            if conflicts:
+                                await run_io(self.checkpoint, job, "正在自动纠正修订补丁的镜头编号和时间边界")
+                                repair_prompt = (patch_prompt
+                                    + "\n上一份补丁的镜头结构不符合固定边界，尚未应用任何关联修改。"
+                                      "纠正一次后返回完整 ScriptRevision JSON；只修复这些边界及必要的声画衔接，"
+                                      "不得新增镜头、延长时长或删除原本要修复的核心事件。"
+                                    + "\n边界要求=" + json.dumps(conflicts, ensure_ascii=False)
+                                    + "\n待纠正补丁=" + patches.model_dump_json())
+                                with text_task("script"):
+                                    patches = await self.text(
+                                        project, repair_prompt, prompts.ScriptRevision, {"patches": []})
+                                if script_patch_conflicts(result.model_dump(), patches.model_dump(), edit_scope):
+                                    raise ScriptRevisionError("关联补丁经自动纠正仍改变固定镜头边界")
                             revised = self.merge_script_revision(
                                 result, patches, allow_rationale=allow_draft_metadata,
-                                allowed_candidates=allowed_candidates, edit_scope=edit_scope)
+                                allowed_candidates=allowed_candidates, edit_scope=edit_scope,
+                                shot_blocks=stage_boundary)
                 else:
                     if type(result).__name__ == "ShotPlan":
                         revised = await self.shot_plan_text(project, prompt, result.model_dump())
@@ -2100,7 +2187,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                     if current_verdicts:
                         progress["verification_pending"] = sorted(
                             k for k, d in repair_directions.items() if d.get("verification_required"))
-                    if version in {7, 8, 9, 10}:
+                    if version in {7, 8, 9, 10, 11, 12, 13}:
                         needs_verification = set(progress["verification_pending"])
                         progress["reopened_needs_verification"] = sorted(reopened & needs_verification)
                         progress["reopened"] = sorted(reopened - needs_verification)
@@ -2116,8 +2203,12 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                         progress.update(verified_after=sorted(verified_after),
                                         outstanding_verified_count=len(remaining),
                                         new_blockers=sorted(new_blockers))
-                        if (new_blockers or verified_before and len(remaining) >= len(verified_before)
-                                or not verified_before and pending):
+                        no_gain = (verified_before and len(remaining) >= len(verified_before)
+                                   or not verified_before and pending)
+                        if semantic_review and not separated_gates:
+                            # Preserve the previous contract's progress metric.
+                            no_gain = bool(remaining) and not (verified_before & closed)
+                        if new_blockers or no_gain:
                             gain_rejected = True
                             progress["status"] = "regressed" if (
                                 new_blockers or len(remaining) > len(verified_before)) else "no_verified_gain"
@@ -2204,10 +2295,22 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
             round_results[-1]["reason"] = rejected
         changes = self.creative_changes(original, result.model_dump())
         unaccepted = is_script and bool(review_unconfirmed or repair_directions)
+        quality_complete = not unaccepted
+        if separated_gates:
+            synchronize_script_gates(result)
+            await record_script_quality(result, rounds, review_pending=review_unconfirmed)
+            # Missing paid responses still require recovery rather than a new
+            # request. Subjective/unsupported findings cannot fail production.
+            unaccepted = bool(any(d.get("hard_gate") for d in repair_directions.values())
+                              or review_unconfirmed and self.script_text_request(project))
         passed = not unaccepted if is_script else not rejected and not review.blocking
         await run_io(self.save_note, project.id, "quality",
                      {"scope": scope, "optimization": "deferred" if rejected or unaccepted else "completed", "rounds": rounds,
                       "passed": passed, "mock": self.settings.mode == "mock",
+                      **({"stage_ready": passed, "quality_complete": quality_complete,
+                          "quality_status": "ready" if quality_complete else "review",
+                          "hard_issues": [d for d in repair_directions.values() if d.get("hard_gate")]}
+                         if separated_gates else {}),
                       "unresolved_issues": list(repair_directions.values()),
                       **({"reused_script_review": True} if trial_review else {}),
                       **({"local_subtitle_changes": local_subtitle_changes} if local_subtitle_changes else {}),
@@ -2228,6 +2331,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
             message += "；" + rejected
         elif review.optimization_issues and not unaccepted:
             message += "，剩余编辑建议已保存：" + self.quality_reasons(review, 1)
+        if separated_gates and not unaccepted and not quality_complete:
+            message = f"{scope}：制作约束校验通过，创作建议及待复核意见已保留，可继续分镜制作"
         if unaccepted:
             reasons = "；".join(
                 f"{d['location']}：待核对当前稿" if current_verdicts and d.get("verification_required")
@@ -2240,7 +2345,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         return result
 
     @staticmethod
-    def merge_script_revision(result, revision, *, allow_rationale=False, allowed_candidates=None, edit_scope=None):
+    def merge_script_revision(result, revision, *, allow_rationale=False, allowed_candidates=None, edit_scope=None,
+                              shot_blocks=True):
         """Merge by stable identity, then validate the complete result without altering the source."""
         data = result.model_dump()
         candidates = {c["id"]: c for c in data["candidates"]}
@@ -2257,6 +2363,12 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 continue
             candidate = candidates[patch.candidate_id]
             local = edit_scope.get(patch.candidate_id, {}) if edit_scope is not None else None
+            if shot_blocks and local is not None:
+                # Never commit half of a linked move or its metadata when an
+                # editable destination has invalid numbering or timing.
+                if script_patch_conflicts(
+                        {"candidates": [candidate]}, {"patches": [patch.model_dump()]}, edit_scope):
+                    continue
             if patch.rationale is not None and (local is None or allow_rationale and local.get("rationale")):
                 if not allow_rationale and patch.rationale != candidate["rationale"]:
                     raise ScriptRevisionError("创作方向不可修改")
@@ -2278,7 +2390,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                     script = fields.get("script")
                     fields = {k: v for k, v in fields.items() if k in permitted.get("fields", ())}
                     if script is not None and permitted.get("units"):
-                        fields["script"] = scoped_script_edit(before["script"], script, permitted["units"])
+                        fields["script"] = scoped_script_edit(
+                            before["script"], script, permitted["units"], shot_blocks=shot_blocks)
                 before.update(fields)
         return type(result).model_validate(data)
 

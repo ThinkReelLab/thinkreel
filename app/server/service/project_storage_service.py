@@ -64,7 +64,7 @@ class ProjectStorageService:
                        "source": source, "budget_cny": root["budget_micro_cny"] / 1_000_000},
                 reserved_cny=root["reserved_micro_cny"] / 1_000_000, selected_script=root["selected_script"],
                 candidates=[], script_options=[], script_choice=None, script_alternates={},
-                script_draft={}, script_revisions=[], assets=[], episodes=[], ledger=[], text_cache={})
+                script_draft={}, script_quality={}, script_revisions=[], assets=[], episodes=[], ledger=[], text_cache={})
         episode_map, asset_map, shot_map = {}, {}, {}
         for row, value in zip(collected["components"], component_values, strict=True):
             project = result[row["project_id"]]
@@ -82,6 +82,8 @@ class ProjectStorageService:
                 project["brief"]["preserve_original_audio"] = value["preserve_original_audio"]
             elif kind == "script_draft":
                 project["script_draft"] = value
+            elif kind == "script_quality":
+                project["script_quality"] = value
             elif kind == "script_revisions":
                 project["script_revisions"] = value
             elif kind == "video_remake":
@@ -200,6 +202,8 @@ class ProjectStorageService:
             component("audio_mix", "current", {"preserve_original_audio": False})
         if body.get("script_draft"):
             component("script_draft", "current", body["script_draft"])
+        if body.get("script_quality"):
+            component("script_quality", "current", body["script_quality"])
         if body.get("script_revisions"):
             component("script_revisions", "history", body["script_revisions"])
         if body.get("video_remake"):

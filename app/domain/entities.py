@@ -211,6 +211,7 @@ class Project(Schema):
     script_choice: str | None = None
     script_alternates: dict = Field(default_factory=dict)
     script_draft: dict = Field(default_factory=dict)
+    script_quality: dict = Field(default_factory=dict)
     script_revisions: list[dict] = Field(default_factory=list)
     selected_script: str | None = None
     assets: list[Asset] = Field(default_factory=list)

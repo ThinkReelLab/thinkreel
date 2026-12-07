@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.domain import Brief, Decision, DialogueReview, NarrationUpdate, EpisodeNarrationUpdate, NarrationVoiceUpdate, PostProcess, ScriptRevision, Stage, Submit, uid
 from app.agent.postproduction_intent import is_audio_edit
 from app.server.service.async_io import run_io
+from app.server.service.brief_service import resolve_brief
 
 
 def production_tools(runtime, session_id):
@@ -66,11 +67,14 @@ def production_tools(runtime, session_id):
     @tool
     async def create_project(title: str, source: str, requirements: str = "", episodes: int = 1,
                              episode_seconds: int = 60, budget_cny: float = 100, style: str = "写实电影",
-                             ratio: str = "9:16", voiceover: bool = True, switch_project: bool = False):
+                             ratio: str = "9:16", voiceover: bool = True, switch_project: bool = False,
+                             shot_seconds: int | None = None):
         """开始制作时创建当前会话项目。用户明确选定另一题材时 switch_project=True，
         自动取消旧项目未结束的任务，再切换新项目；保留旧结果与费用。
         相同需求复用当前项目；选题讨论无需创建。budget_cny 仅兼容旧调用，
         不设置费用上限，不向用户索要预算；制作预估由系统按制作要求计算。
+        用户明确每镜时长时传 shot_seconds；requirements 保留明确的镜数、时长及无旁白要求，
+        系统据此统一制作参数，覆盖上次会话的默认值。
 
         Create the current session project when production starts. Set switch_project=True only when the
         user explicitly chooses a new topic; cancel unfinished tasks in the old project before
@@ -80,12 +84,13 @@ def production_tools(runtime, session_id):
         async with project_lock:
             session = await sessions.get_session(session_id)
             options = {key: value for key, value in session.items() if value is not None}
-            shot_seconds = options.get("shot_seconds", Brief.model_fields["shot_seconds"].default)
+            shot_seconds = (shot_seconds if shot_seconds is not None
+                            else options.get("shot_seconds", Brief.model_fields["shot_seconds"].default))
             requested_seconds = episode_seconds
             if 10 <= episode_seconds <= 1800 and 1 <= shot_seconds <= 1800:
                 episode_seconds = ((episode_seconds + shot_seconds - 1) // shot_seconds) * shot_seconds
             try:
-                brief = Brief(title=title, source=source, requirements=requirements,
+                brief = resolve_brief(Brief(title=title, source=source, requirements=requirements,
                 episodes=episodes, episode_seconds=episode_seconds, budget_cny=budget_cny, style=style,
                 content_language=options.get("content_language", "zh"),
                 ratio=options.get("ratio", ratio), voiceover=options.get("voiceover", voiceover),
@@ -94,7 +99,7 @@ def production_tools(runtime, session_id):
                 voice_id=session.get("voice_id") or None, image_size=session.get("image_size") or None,
                 model_overrides=session.get("model_overrides", {}),
                 resolution=options.get("resolution", Brief.model_fields["resolution"].default),
-                shot_seconds=shot_seconds)
+                shot_seconds=shot_seconds))
             except ValidationError as exc:
                 return {"status": "invalid", "notice": "制作参数不符合要求，请修改指出的字段，不能原样重复创建。",
                         "errors": [{"field": ".".join(map(str, error["loc"])), "message": error["msg"]}
@@ -119,6 +124,7 @@ def production_tools(runtime, session_id):
                     "previous_jobs": [{"id": job["id"], "status": job["status"],
                                        "cancel_requested": job["cancel_requested"]} for job in cancelled],
                     "episode_seconds": brief.episode_seconds, "requested_episode_seconds": requested_seconds,
+                    "shot_seconds": brief.shot_seconds, "voiceover": brief.voiceover,
                     "notice": (f"每集时长已从 {requested_seconds} 秒对齐到 {brief.episode_seconds} 秒，"
                                f"匹配 {brief.shot_seconds} 秒镜头；请按实际时长创作并说明调整。"
                                if requested_seconds != brief.episode_seconds else "项目已创建，可以继续制作。")}

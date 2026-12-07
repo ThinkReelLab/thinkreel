@@ -282,6 +282,23 @@ class StageOperations:
                             cliffhanger=localized("下一集继续", "To be continued") if n < project.brief.episodes else "")]).model_dump()
                     for i in range(1 if option else 3)]}
                 prompt = prompts.script_prompt(project, source, n, notes=notes, option=option)
+                if not pending_script and not expansion_pending and project.script_draft.get("job_id") != job["id"]:
+                    from app.server.service.brief_service import resolve_brief
+                    resolved_brief = resolve_brief(project.brief)
+                    if resolved_brief != project.brief:
+                        self.settings.validate_brief(resolved_brief)
+                        previous_key = hashlib.sha256(prompt.encode()).hexdigest()
+                        project.brief = resolved_brief
+                        prompt = prompts.script_prompt(project, source, n, notes=notes, option=option)
+                        updated_key = hashlib.sha256(prompt.encode()).hexdigest()
+                        # Rebind only this exact retained draft. Unknown/received
+                        # requests and same-job replay keep their original inputs.
+                        if project.script_draft.get("task_key") == previous_key:
+                            project.script_draft["task_key"] = updated_key
+                            resume_key = project.script_draft.get("review_resume", {})
+                            if resume_key.get("task_key") == previous_key:
+                                resume_key["task_key"] = updated_key
+                        await run_io(self.save, project)
                 saved = project.script_draft
                 resume = saved.get("review_resume", {})
                 task_key = hashlib.sha256(prompt.encode()).hexdigest()
@@ -357,7 +374,11 @@ class StageOperations:
                 pending_script = None
                 await run_io(self.save, project)
             if option:
-                await run_io(self.checkpoint, job, "已选剧本通过验收，可继续制作")
+                quality = project.script_quality.get(option.id, {})
+                message = ("已选剧本制作约束校验通过，创作意见已保留，可继续制作"
+                           if any(q.get("status") == "review" for q in quality.values())
+                           else "已选剧本通过验收，可继续制作")
+                await run_io(self.checkpoint, job, message)
             self.validate_scripts(project, project.candidates)
             return
         if stage == Stage.DISCOVER:

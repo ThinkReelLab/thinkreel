@@ -5,6 +5,7 @@
 
 Production prompts describe conversion logic only; provider layers own model API details.
 """
+import hashlib
 import json
 import re
 from typing import Literal
@@ -101,6 +102,16 @@ SCRIPT_ACCEPTANCE_GUIDANCE = (
     "不能仅因前镜在运动就要求补拍减速；用户明确要求连续机位或实际空间跳变仍须报告。"
     "情绪标题或观看邀请不自动产生字面人物关系、道具或字幕义务；只按用户明确要求和正文真正承诺验收。"
     "指出提前出场时，引用被指镜头中实际写出人物入画的原文，不能把旧版人物、场景名或后镜内容当作证据。")
+
+SCRIPT_STAGE_BOUNDARY_GUIDANCE = (
+    "\n剧本验收与分镜制作分别承担职责：剧本先核对事件、因果、声音、字幕和总时长；"
+    "同一机位的光线骤变、扫描带推进与短暂过曝可以在一个镜头的时间窗内发生，"
+    "不能仅因先后有多个状态就要求新增镜头。真正的时间冲突须列出事件所需时长与可用窗口。"
+    "镜内换地点、换机位或无法容纳的动作仍须修复；优先在原有镜头内重排或移到明确的相邻窗口，"
+    "不得用增加总时长、镜头数量或删除用户核心事件作为唯一通过条件。"
+    "字幕数量只计实际显示文字，“字幕：无”不算一条；字幕行未给时间不能推定整镜显示，"
+    "可在分镜阶段将其绑定到对应事件，只有明确指定错误时点才构成声画错位。"
+    "已报告方向只检查原缺陷，等效修复或确证误判可以销项，不能换措辞重复建立问题。")
 
 VISUAL_JOURNEY_GUIDANCE = (
     "\n\n风光与视觉旅程专用约束：仅当用户要求风景、自然奇观或空间展示而非剧情时适用。"
@@ -480,7 +491,7 @@ def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, vi
                "invariants": a.invariants,
                "variants": [{"index": i, "label": v.get("label")} for i, v in enumerate(a.variants)]}
               for a in project.assets]
-    return render("production/storyboard.md", request=context(project), number=episode.script.number,
+    result = render("production/storyboard.md", request=context(project), number=episode.script.number,
                   script=episode.script.model_dump_json(), assets=json.dumps(assets, ensure_ascii=False),
                   count=count, start=start, end=start + batch_size - 1, duration=project.brief.shot_seconds,
                   notes=json.dumps(notes or [], ensure_ascii=False),
@@ -488,6 +499,17 @@ def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, vi
                   history=json.dumps([s.model_dump(include={'order', 'visual', 'camera', 'start_state', 'end_state', 'continuity', 'beat', 'sound',
                                                           'narration', 'narration_start', 'audio_source', 'speech_plan', 'asset_ids', 'asset_variants'})
                                       for s in episode.shots[-12:]], ensure_ascii=False)) + "\n" + render("production/directing.md") + genre_guidance()
+    quality = project.script_quality.get(project.selected_script, {}).get(str(episode.script.number), {})
+    if (quality.get("script_fingerprint") == hashlib.sha256(episode.script.model_dump_json().encode()).hexdigest()
+            and quality.get("status") == "review"):
+        result += (
+            "\n剧本创作意见（待复核，不是新增要求）："
+            + json.dumps({"suggestions": quality.get("suggestions", []),
+                          "review_pending": quality.get("review_pending", False)}, ensure_ascii=False)
+            + "\n先结合当前完整剧本核查原问题是否成立，仅处理当前真实问题。"
+            "优先用明确空间锚点、镜内节拍和可见动作落实；不照搬旧 fix，不恢复已删除动作，"
+            "不得改变用户固定内容或声音设置。已成立表达保留，相互矛盾的建议按用户要求裁决。")
+    return result
 
 
 class PromptItem(Schema):

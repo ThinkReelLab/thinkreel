@@ -5,8 +5,18 @@
 import hashlib
 import json
 import re
+from copy import deepcopy
 from decimal import Decimal
 from difflib import SequenceMatcher
+
+
+def freeze_defect(direction, original=None):
+    """Keep the defect definition stable when current observations are refreshed."""
+    if "original_defect" not in direction:
+        source = original or direction
+        direction["original_defect"] = deepcopy({
+            k: source[k] for k in ("category", "location", "evidence", "fix") if k in source})
+    return direction
 
 
 def quoted_fragments(evidence):
@@ -18,8 +28,10 @@ def script_scope(direction, draft):
     location = direction.get("location", "")
     # Numeric candidate IDs must not match episode numbers, shot labels or seconds.
     numeric_scope = re.sub(
-        r"第\s*\d+\s*[集镜]|镜头\s*\d+|(?:\d+(?:\.\d+)?[–—~-]\s*)?\d+(?:\.\d+)?\s*[s秒%]",
-        "", location)
+        r"第\s*\d+\s*[集镜]|(?:镜(?:头)?|\bshot|\bepisode)\s*\d+|"
+        r"\d+:\d{2}(?:\s*[-–—]\s*\d+:\d{2})?|"
+        r"(?:\d+(?:\.\d+)?[–—~-]\s*)?\d+(?:\.\d+)?\s*[s秒%]",
+        "", location, flags=re.I)
     ids = tuple(c["id"] for c in draft.get("candidates", [])
                 if isinstance(c, dict) and c.get("id") and re.search(
                     r"(?<![A-Za-z0-9_-])" + re.escape(c["id"]) + r"(?![A-Za-z0-9_-])",
@@ -69,6 +81,10 @@ def script_repair_batches(draft, directions):
 
 
 _NUMBERED_SHOT = re.compile(r"(?m)^镜头\s*(\d+)[ \t]*(?:[（(：:｜|][^\n]*)?\r?$")
+_BRACKETED_SHOT = re.compile(r"(?m)^【\s*镜(?:头)?\s*(\d+)\s*[｜|：:][^\n]*】[ \t]*\r?$")
+_SHOT_HEADING = re.compile(
+    r"(?mi)^[ \t]*(?:#{1,6}[ \t]+)?(?:【|\[)?[ \t]*(?:镜(?:头)?|shot)[ \t]*(\d+)"
+    r"[ \t]*(?:[（(:：｜|][^\n]*|[】\]]?)[ \t]*\r?$")
 _TIMED_SHOT = re.compile(
     r"(?m)^【\s*(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-–—~～至到]\s*"
     r"(\d+(?:\.\d+)?)\s*(?:秒|s)\s*[｜|：:][^\n]*】[ \t]*$")
@@ -78,8 +94,8 @@ _FIELDS = {"synopsis": r"梗概|剧情摘要|\bsynopsis\b",
            "rationale": r"创作方向|方向说明|\brationale\b"}
 
 
-def _edit_units(body):
-    numbered = list(_NUMBERED_SHOT.finditer(body))
+def _edit_units(body, *, shot_blocks=True):
+    numbered = list((_SHOT_HEADING if shot_blocks else _NUMBERED_SHOT).finditer(body))
     timed = list(_TIMED_SHOT.finditer(body)) if not numbered else []
     headings = numbered or timed
     if headings:
@@ -91,7 +107,11 @@ def _edit_units(body):
     return "paragraph", [], re.findall(r"[^\n。！？!?]+[。！？!?]*|\n+|[。！？!?]+", body)
 
 
-def _shot_numbers(location):
+def _shot_numbers(location, *, shot_blocks=True):
+    if shot_blocks:
+        return {int(n) for group in re.findall(
+            r"(?:镜(?:头)?|\bshot)\s*(\d+(?:\s*[、，,/]\s*\d+)*)|第\s*(\d+(?:\s*[、，,/]\s*\d+)*)\s*镜",
+            location, re.I) for value in group for n in re.findall(r"\d+", value)}
     groups = re.findall(
         r"镜头\s*(\d+(?:\s*[、，,/]\s*\d+)*)|第\s*(\d+(?:\s*[、，,/]\s*\d+)*)\s*镜", location)
     return {int(n) for match in groups for group in match for n in re.findall(r"\d+", group)}
@@ -120,8 +140,17 @@ def _quote_units(evidence, units):
     return set().union(*ranges)
 
 
-def script_edit_scope(draft, findings):
+def script_edit_scope(draft, findings, *, shot_blocks=True):
     """Map confirmed findings to editable sections; ambiguous scopes grant no access."""
+    # #region debug-point B:shot-scope
+    import os
+    if os.getenv("THINKREEL_DEBUG_BOUNDARY"):
+        try:
+            import urllib.request
+            urllib.request.urlopen(urllib.request.Request(os.environ["THINKREEL_DEBUG_BOUNDARY"], data=json.dumps({"sessionId": "script-stage-boundary", "runId": os.getenv("THINKREEL_DEBUG_RUN", "pre"), "hypothesisId": "B", "location": "script_edit_scope", "msg": "[DEBUG] actual repair scope inputs", "data": {"locations": [d.get("location") for d in findings], "units": [[_edit_units(e["script"])[0], len(_edit_units(e["script"])[1])] for c in draft.get("candidates", []) for e in c.get("episodes", [])]}}).encode(), headers={"Content-Type": "application/json"}), timeout=1).close()
+        except Exception:
+            pass
+    # #endregion
     scopes = {}
     for finding in findings:
         ids, episodes = script_scope(finding, draft)
@@ -131,15 +160,23 @@ def script_edit_scope(draft, findings):
             continue
         labels = " ".join(finding.get(k, "") for k in ("location", "fix"))
         evidence = finding.get("evidence", "")
-        numbers = _shot_numbers(finding.get("location", ""))
+        numbers = _shot_numbers(finding.get("location", ""), shot_blocks=shot_blocks)
+        if shot_blocks:
+            # Permit named destination shots so a move can update both endpoints.
+            numbers |= _shot_numbers(finding.get("fix", ""))
         for candidate in candidates:
             scope = scopes.setdefault(candidate["id"], {"rationale": False, "episodes": {}})
             scope["rationale"] |= bool(re.search(_FIELDS["rationale"], labels, re.I))
+            moved_times = (set(re.findall(r"(\d+(?:\.\d+)?)\s*秒", evidence))
+                           if shot_blocks and re.search(r"移到|移至|拆到|提前|顺延|延到|延至", labels) else set())
+            if moved_times:
+                scope["rationale"] |= bool(moved_times & set(re.findall(
+                    r"(\d+(?:\.\d+)?)\s*秒", candidate.get("rationale", ""))))
             for episode in candidate["episodes"]:
                 number = episode["number"]
                 if episodes and str(number) not in episodes:
                     continue
-                kind, headers, units = _edit_units(episode["script"])
+                kind, headers, units = _edit_units(episode["script"], shot_blocks=shot_blocks)
                 quoted = _quote_units(evidence, units)
                 if not episodes and not quoted and len(candidate["episodes"]) != 1:
                     continue
@@ -153,16 +190,77 @@ def script_edit_scope(draft, findings):
                 entry["units"] = sorted(set(entry["units"]) | indices)
                 fields = {key for key in ("synopsis", "hook", "cliffhanger")
                           if re.search(_FIELDS[key], labels, re.I)}
+                if shot_blocks and indices:
+                    fields |= {key for key in ("synopsis", "hook", "cliffhanger")
+                               if _quote_units(evidence, [episode.get(key, "")])}
+                    fields |= {key for key in ("synopsis", "hook", "cliffhanger")
+                               if moved_times & set(re.findall(
+                                   r"(\d+(?:\.\d+)?)\s*秒", episode.get(key, "")))}
                 entry["fields"] = sorted(set(entry["fields"]) | fields)
     return scopes
 
 
-def scoped_script_edit(original, proposed, allowed):
-    """Keep untouched units byte for byte, rejecting ambiguous structural edits."""
-    if not allowed:
-        return original
+def _heading_bounds(header):
+    clock = re.search(r"(\d+):([0-5]\d)\s*[-–—~～至到]\s*(\d+):([0-5]\d)", header)
+    if clock:
+        return tuple(Decimal(int(clock[i]) * 60 + int(clock[i + 1])) for i in (1, 3))
+    span = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:秒|s(?:ec(?:onds?)?)?)?\s*[-–—~～至到]\s*"
+        r"(\d+(?:\.\d+)?)\s*(?:秒|s(?:ec(?:onds?)?)?)", header, re.I)
+    return tuple(map(Decimal, span.groups())) if span else None
+
+
+def script_patch_compatible(original, proposed, allowed):
+    """A linked patch must preserve its numbering and all editable time boundaries."""
     kind, keys, before = _edit_units(original)
     new_kind, new_keys, after = _edit_units(proposed)
+    if kind != new_kind or keys != new_keys:
+        return False
+    if kind == "paragraph":
+        return True
+    return all(_heading_bounds(before[i].split("\n", 1)[0]) == _heading_bounds(after[i].split("\n", 1)[0])
+               for i in allowed if 0 < i < len(before))
+
+
+def script_patch_conflicts(draft, revision, scopes):
+    """Identify structurally invalid editable episodes, without touching either input."""
+    originals = {c["id"]: c for c in draft["candidates"]}
+    conflicts = []
+    for patch in revision.get("patches", []):
+        candidate = originals.get(patch["candidate_id"])
+        local = (scopes or {}).get(patch["candidate_id"])
+        if candidate is None or local is None:
+            continue
+        episodes = {e["number"]: e for e in candidate["episodes"]}
+        for episode in patch.get("episodes", []):
+            original = episodes.get(episode["number"])
+            allowed = local["episodes"].get(str(episode["number"]), {}).get("units", [])
+            proposed = episode.get("script")
+            if (original and proposed is not None and allowed
+                    and not script_patch_compatible(original["script"], proposed, allowed)):
+                conflicts.append({"candidate_id": patch["candidate_id"], "episode_number": episode["number"],
+                                  "required_headings": [u.partition("\n")[0]
+                                                        for u in _edit_units(original["script"])[2][1:]]})
+    return conflicts
+
+
+def scoped_script_edit(original, proposed, allowed, *, shot_blocks=True):
+    """Keep untouched units byte for byte, rejecting ambiguous structural edits."""
+    # #region debug-point E:boundary-consistency
+    import os
+    if os.getenv("THINKREEL_DEBUG_BOUNDARY"):
+        try:
+            import urllib.request
+            urllib.request.urlopen(urllib.request.Request(os.environ["THINKREEL_DEBUG_BOUNDARY"], data=json.dumps({"sessionId": "script-stage-boundary", "runId": os.getenv("THINKREEL_DEBUG_RUN", "pre-audit"), "hypothesisId": "E", "location": "scoped_script_edit", "msg": "[DEBUG] segmentation and timing identities", "data": {"edit_ids": _edit_units(original)[1], "timing_ids": list(script_shots(original)), "allowed": allowed}}).encode(), headers={"Content-Type": "application/json"}), timeout=1).close()
+        except Exception:
+            pass
+    # #endregion
+    if not allowed:
+        return original
+    if shot_blocks and not script_patch_compatible(original, proposed, allowed):
+        return original
+    kind, keys, before = _edit_units(original, shot_blocks=shot_blocks)
+    new_kind, new_keys, after = _edit_units(proposed, shot_blocks=shot_blocks)
     editable = set(allowed)
     if kind != "paragraph":
         if kind != new_kind or keys != new_keys:
@@ -305,16 +403,30 @@ def direction_for_draft(direction, draft):
 _SPAN = r"(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-–—~～至到]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)"
 
 
-def script_shots(body):
+def script_shots(body, *, shot_blocks=True):
     """Read explicit shot headers or sequential, contiguous time-section headers."""
+    if shot_blocks:
+        kind, keys, units = _edit_units(body)
+        if kind == "numbered":
+            return {key: (unit.partition("\n")[2], _heading_bounds(unit.partition("\n")[0]))
+                    for key, unit in zip(keys, units[1:], strict=True)}
+        if kind == "timed" and keys[0][0] == 0 and all(
+                a < b and (i == 0 or keys[i - 1][1] == a) for i, (a, b) in enumerate(keys)):
+            return {i: (unit.partition("\n")[2], bounds)
+                    for i, (unit, bounds) in enumerate(zip(units[1:], keys, strict=True), 1)}
+        return {}
     headings = list(re.finditer(r"(?m)^镜头\s*(\d+)\s*(?:[（(：:][^\n]*)?$", body))
+    if not headings:
+        headings = list(_BRACKETED_SHOT.finditer(body))
     if headings:
         if len({m[1] for m in headings}) != len(headings):
             return {}
         shots = {}
         for i, heading in enumerate(headings):
             span = re.search(_SPAN, heading[0])
-            bounds = tuple(map(Decimal, span.groups())) if span else None
+            clock = re.search(r"(\d+):(\d{2})\s*[-–—]\s*(\d+):(\d{2})", heading[0])
+            bounds = (tuple(Decimal(int(clock[i]) * 60 + int(clock[i + 1])) for i in (1, 3))
+                      if clock else tuple(map(Decimal, span.groups())) if span else None)
             end = headings[i + 1].start() if i + 1 < len(headings) else len(body)
             shots[int(heading[1])] = (body[heading.end():end], bounds)
         return shots
@@ -329,10 +441,10 @@ def script_shots(body):
             for i, m in enumerate(headings)}
 
 
-def script_mechanical_ruling(issue, body, requirements):
+def script_mechanical_ruling(issue, body, requirements, *, shot_blocks=False):
     """Withdraw only the specific contradicted timing or camera claim."""
     location, evidence = issue.get("location", ""), issue.get("evidence", "")
-    shots = script_shots(body)
+    shots = script_shots(body, shot_blocks=shot_blocks)
     hit = re.search(r"镜头\s*(\d+)(?:\s*[→➝]\s*镜头\s*(\d+))?", location)
     if not hit or int(hit[1]) not in shots:
         return ""
@@ -374,9 +486,9 @@ def script_mechanical_ruling(issue, body, requirements):
 
 
 def script_advisory_reason(issue, draft, requirements, *, match_cut_reveal=False, fixed_cut=False,
-                           mechanical_checks=False):
+                           mechanical_checks=False, stage_boundary=False):
     """Recognize only narrowly scoped claims disproved by the current contract."""
-    if issue.get("severity") != "major":
+    if issue.get("severity") not in {"major", "blocker"}:
         return ""
     ids, numbers = script_scope(issue, draft)
     if len(ids) != 1 or len(numbers) != 1:
@@ -386,7 +498,41 @@ def script_advisory_reason(issue, draft, requirements, *, match_cut_reveal=False
     if episode is None:
         return ""
     evidence, fix = issue.get("evidence", ""), issue.get("fix", "")
-    if mechanical_checks and (reason := script_mechanical_ruling(issue, episode["script"], requirements)):
+    if stage_boundary:
+        body = episode["script"]
+        subtitle_counts = {int(n) for n in re.findall(r"(?:仅|只|共|保留)?\s*(\d+)\s*条", requirements)}
+        subtitles = [line.strip() for line in re.findall(r"(?m)^字幕[：:]\s*([^\n]*)", body)
+                     if line.strip() not in {"无", "无。", "none", "None"}]
+        if (issue.get("category") == "editorial" and len(subtitle_counts) == 1
+                and len(subtitles) == next(iter(subtitle_counts))
+                and re.search(r"条数|数量|给出\d+条字幕", evidence)
+                and not re.search(r"不同步|矛盾|时点|时刻|提前|延迟|错位|缺失|重复", evidence)):
+            return f"当前正文实际显示 {len(subtitles)} 条字幕，符合明确数量要求；“字幕：无”不是显示文字。"
+        shots = script_shots(body)
+        numbers = _shot_numbers(issue.get("location", ""))
+        if (issue.get("category") == "timing" and numbers
+                and re.search(r"独立.{0,5}镜|分镜边界", evidence)
+                and not re.search(r"声画不同步|光线不变|整段保持正午|对白|字幕|口型|旁白|换机位|换地点|超出", evidence)):
+            number = min(numbers)
+            if number in shots:
+                visual, bounds = shots[number]
+                visual = re.split(r"(?m)^声音[：:]", visual, maxsplit=1)[0]
+                moment = re.search(
+                    r"第\s*(\d+(?:\.\d+)?)\s*秒[^。；\n]{0,60}?光.{0,18}(?:直接消失|瞬间消失|骤变)", visual)
+                transition = re.search(r"(\d+(?:\.\d+)?|[一二两三四五六七八九])\s*秒(?:内)?(?:入夜|变暗|消失)", visual)
+                length = transition[1] if transition else "0"
+                length = "2" if length == "两" else length
+                length = (Decimal("一二三四五六七八九".index(length) + 1)
+                          if length in "一二三四五六七八九" else Decimal(length))
+                if (bounds and moment and 0 <= Decimal(moment[1]) < bounds[1] - bounds[0]
+                        and Decimal(moment[1]) + length <= bounds[1] - bounds[0]
+                        and not re.search(r"切至|切到|换机位|转场|另一地点", visual)
+                        and not re.search(rf"镜(?:头)?\s*{number}[^。；\n]{{0,30}}(?:光线不变|不得.{0,6}变|保持正午至)", requirements)):
+                    return "当前镜头在有效时间窗内描写同一机位的光线骤变，不需要额外镜头才能呈现该事件。"
+    if issue.get("severity") != "major":
+        return ""
+    if mechanical_checks and (reason := script_mechanical_ruling(
+            issue, episode["script"], requirements, shot_blocks=stage_boundary)):
         return reason
     if (issue.get("category") in {"editorial", "identity"}
             and (re.search(r"标题.{0,65}(承诺|事实|兑现)|标题.{0,65}依据", evidence)
@@ -499,7 +645,7 @@ def widen_bilingual_subtitles(draft, requirements, *, allow_rationale=False):
     return changes
 
 
-def same_issue(left, right, draft, *, same_current_quotes=False):
+def same_issue(left, right, draft, *, same_current_quotes=False, shot_blocks=False):
     """Never merge separate candidates, episodes or unrelated defects by location alone."""
     left_scope, right_scope = script_scope(left, draft), script_scope(right, draft)
     if left_scope != right_scope:
@@ -508,6 +654,8 @@ def same_issue(left, right, draft, *, same_current_quotes=False):
         # Ambiguous locations only merge identical findings.
         return all(left.get(k) == right.get(k) for k in ("category", "location", "evidence"))
     def shots(value):
+        if shot_blocks:
+            return _shot_numbers(value.get("location", ""))
         return {number for match in re.findall(
             r"镜头\s*(\d+)|第\s*(\d+)\s*镜", value.get("location", ""))
                 for number in match if number}
@@ -530,6 +678,10 @@ def same_issue(left, right, draft, *, same_current_quotes=False):
         fa, fb = fix_bigrams(left), fix_bigrams(right)
         # Matching source is not enough if the required correction differs.
         if len(a_quotes) >= 2 and a_quotes == b_quotes and len(fa & fb) >= 6 and len(fa & fb) / len(fa | fb) >= .25:
+            return True
+        if (shot_blocks and a_quotes and b_quotes
+                and any(a in b or b in a for a in a_quotes for b in b_quotes)
+                and len(fa & fb) >= 8 and len(fa & fb) / len(fa | fb) >= .35):
             return True
     def grams(value):
         value = re.sub(r"[\W_]+", "", value)

@@ -245,6 +245,8 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
         return note
 
     def create(self, brief: Brief):
+        from app.server.service.brief_service import resolve_brief
+        brief = resolve_brief(brief)
         self.settings.validate_brief(brief)
         project = Project(brief=brief, mode=self.settings.mode)
         body = project.model_dump()
