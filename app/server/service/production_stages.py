@@ -28,6 +28,10 @@ class StageOperations:
         notes = await run_io(self.creative_notes, project.id, context_at)
         source = await self.source(project, job)
         prompt = prompts.script_options_prompt(project, source, notes)
+        if pending:
+            # Resume the exact paid task when only a known scope instruction was added.
+            prompt = next((value for value in prompts.legacy_prompt_variants(prompt, ScriptOptions)
+                           if hashlib.sha256(value.encode()).hexdigest() == checkpoint.get("task_key")), prompt)
         task_key = hashlib.sha256(prompt.encode()).hexdigest()
         if pending and checkpoint.get("task_key") != task_key:
             raise TextSubmissionUnconfirmed("原初稿制作要求已改变，不能用新要求重发原请求")

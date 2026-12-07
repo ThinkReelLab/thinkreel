@@ -73,6 +73,26 @@ class ScriptResult(Schema):
 class ScriptOptions(Schema):
     candidates: list[ScriptCandidate] = Field(min_length=3, max_length=3)
 
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        # Express this response's scope without narrowing the shared candidate type.
+        schema = super().model_json_schema(*args, **kwargs)
+        schema["$defs"]["ScriptCandidate"]["properties"]["episodes"]["maxItems"] = 1
+        schema["$defs"]["EpisodeScript"]["properties"]["number"]["const"] = 1
+        return schema
+
+    @classmethod
+    def recover_scope(cls, value):
+        """Project only an unambiguous first episode; never invent or renumber content."""
+        complete = ScriptResult.model_validate(value)
+        selected = []
+        for candidate in complete.candidates:
+            first = [episode for episode in candidate.episodes if episode.number == 1]
+            if len(first) != 1 or len({episode.number for episode in candidate.episodes}) != len(candidate.episodes):
+                raise ValueError("初稿必须包含唯一的第 1 集，不能猜测或重编号")
+            selected.append({**candidate.model_dump(), "episodes": [first[0].model_dump()]})
+        return cls.model_validate({"candidates": selected})
+
     @model_validator(mode="after")
     def check(self):
         if (len({c.id for c in self.candidates}) != 3

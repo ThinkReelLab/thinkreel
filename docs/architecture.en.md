@@ -169,6 +169,15 @@ character limits. Verification scripts remain local according to repository poli
 
 Three options differ in actions, emotional changes or revelations and initially include whole-series direction plus first-episode sample. `script_options/script_choice` hold selection; selected expansion uses existing acceptance. Until all episodes pass, `selected_script` remains empty and downstream episodes are not created. `script_draft` exposes current work; accepted episodes accumulate in candidates. Switching directions archives and restores their own checkpoints.
 
+The options schema specifies one episode per candidate, numbered 1. Extra episodes can be
+projected to each candidate's unique first episode only when all three candidates are structurally
+complete and episode numbers are unique. Missing or duplicate content, unknown fields and
+truncated responses remain invalid; recovery never invents or renumbers content.
+Normalized full responses are archived as separate text-result records, linked from the active
+cache. Options requests persist script checkpoints even without a dedicated text profile;
+legacy ownership can be reconstructed from operation history. New scope guidance preserves
+legacy task fingerprints, allowing received-result reuse without duplicate fees or unknown POSTs.
+
 User revisions are managed by `script_revision_service.py`: candidate, feedback, episode scope, source snapshot, constraints and strategy are fixed at submission. Completed episodes accumulate in `script_draft.completed`. Only full accepted revisions atomically replace the candidate and append previous/revised history. Fixed identity can be deterministically restored for an unambiguous one-candidate/one-episode response; mismatched counts/numbers require bounded correction rather than guessed renumbering.
 
 Shared directing and genre guides protect causal clarity, genre promises, natural action and first-view comprehension. Reviews keep current quotations, issue IDs, actual changed fields and regression evidence. Current acceptance behavior, including net improvement and rollback, is detailed in [creative quality](creative-quality.en.md) and [delivery quality](quality-delivery.en.md).

@@ -144,6 +144,12 @@ def recover(content, schema):
             return schema.model_validate(value)
         except ValidationError:
             value = Boundaries(schema).restore(value)
-            return schema.model_validate(value)
+            try:
+                return schema.model_validate(value)
+            except ValidationError:
+                from app.domain.entities import ScriptOptions
+                if schema is ScriptOptions:
+                    return ScriptOptions.recover_scope(value)
+                raise
     except (ValueError, RecursionError, KeyError):
         return None

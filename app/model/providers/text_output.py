@@ -57,7 +57,8 @@ def validate_text_output(output, schema, usage=None, finish_reason=None):
         errors = error.errors(include_url=False)
         locations = []
         for item in errors[:3]:
-            location = ".".join(map(str, item["loc"])) or "JSON"
+            location = ".".join(map(str, item["loc"])) or (
+                "JSON" if item["type"] == "json_invalid" else "根对象约束")
             if item["type"] == "json_invalid":
                 try:
                     json.loads(content)

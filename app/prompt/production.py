@@ -205,6 +205,8 @@ def legacy_prompt_variants(prompt, schema):
                 seen.add(value)
                 variants.append(value)
 
+    if schema.__name__ == "ScriptOptions":
+        add_variants(value.replace(SCRIPT_OPTIONS_SCOPE_GUIDANCE, "") for value in variants[:])
     if SCRIPT_CONFLICT_GUIDANCE in prompt:
         add_variants(value.replace(SCRIPT_CONFLICT_GUIDANCE, "") for value in variants[:])
     if SCRIPT_REVIEW_IDENTITY_GUIDANCE in prompt:
@@ -450,9 +452,15 @@ def script_anchors(project):
             for c in project.candidates]
 
 
+SCRIPT_OPTIONS_SCOPE_GUIDANCE = (
+    "\n三个候选的 episodes 都必须是仅一个元素的数组，number 都为 1；候选序号不是集号。"
+    "\n不要在同一候选内输出三个代表场景或第 2、3 集。代表场景分别放在三个候选各自的唯一首集里。"
+)
+
+
 def script_options_prompt(project, source, notes):
     return render("production/script_options.md", request=context(project), episodes=project.brief.episodes,
-                  source=source, notes=json.dumps(notes, ensure_ascii=False))
+                  source=source, notes=json.dumps(notes, ensure_ascii=False)) + SCRIPT_OPTIONS_SCOPE_GUIDANCE
 
 
 def script_prompt(project, source, number=1, anchors=None, notes=None, *, option=None):

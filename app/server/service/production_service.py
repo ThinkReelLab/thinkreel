@@ -897,7 +897,7 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
             if state is None and cache.get("submitted_at") and (
                     (cache.get("profile") or {}).get("task") in {
                         "script", "script_review", "script_recheck", "script_review_recovery"}
-                    or cache.get("schema") in {"ScriptRevision", "ScriptResult"}):
+                    or cache.get("schema") in {"ScriptRevision", "ScriptResult", "ScriptOptions"}):
                 if artifacts is None:
                     artifacts = sorted(self.storage.query("artifacts", filters={"project_id": project.id}),
                                        key=lambda a: a.get("project_revision", 0))

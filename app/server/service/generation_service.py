@@ -37,6 +37,25 @@ logger = logging.getLogger(__name__)
 
 
 class GenerationOperations:
+    @staticmethod
+    def retain_options_receipt(project, key, schema):
+        """Archive a normalized options receipt in the existing externalizable result slot."""
+        if schema.__name__ != "ScriptOptions":
+            return
+        cache = project.text_cache[key]
+        if cache["status"] not in {"invalid", "received"}:
+            return
+        saved = cache["result"]
+        try:
+            schema.model_validate_json(saved["output"])
+        except ValueError:
+            receipt_key = "receipt:" + key
+            project.text_cache.setdefault(receipt_key, {
+                "status": "superseded", "schema": schema.__name__, "model": cache["model"],
+                "original_key": key, "reason": "local_options_normalization",
+                "result": dict(saved), "usage": cache.get("usage", {})})
+            cache["original_response_key"] = receipt_key
+
     async def cached_text_result(self, project, key, schema):
         """恢复已收完整响应，只做本地解析与结算，不发请求。"""
         cache = project.text_cache[key]
@@ -45,6 +64,7 @@ class GenerationOperations:
         if cache["status"] in {"invalid", "received"}:
             saved = cache["result"]
             result = validate_text_output(saved["output"], schema, cache.get("usage"), saved.get("finish_reason"))
+            self.retain_options_receipt(project, key, schema)
             settle(project, cache.get("billing"), cache.get("usage"))
             cache.update(status="ready", result=result.model_dump())
             await run_io(self.save, project)
@@ -198,7 +218,8 @@ class GenerationOperations:
             metadata["media_scope"] = media_scope
         metadata["billing"] = billing
         metadata.update(schema=schema.__name__, submitted_at=now())
-        if (profile and profile.get("task") in {"script", "script_options", *SCRIPT_REVIEW_TASKS}
+        if ((schema.__name__ == "ScriptOptions"
+             or profile and profile.get("task") in {"script", "script_options", *SCRIPT_REVIEW_TASKS})
                 and (project.script_draft.get("candidates")
                      or project.script_draft.get("operation") in {"options", "expand"})):
             from copy import deepcopy
@@ -271,8 +292,11 @@ class GenerationOperations:
             finally:
                 response_sink.reset(token)
         settle(project, billing, usage)
+        self.retain_options_receipt(project, key, schema)
+        receipt_key = project.text_cache[key].get("original_response_key")
         project.text_cache[key] = {"status": "ready", "model": model_id,
-                                   "result": result.model_dump(), "usage": usage, **metadata}
+                                   "result": result.model_dump(), "usage": usage, **metadata,
+                                   **({"original_response_key": receipt_key} if receipt_key else {})}
         await run_io(self.save, project)
         return result
 
