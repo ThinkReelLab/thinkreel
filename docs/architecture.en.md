@@ -24,6 +24,9 @@ ThinkReel connects conversational planning to durable production services. The A
 
 ### Agent engine naming
 
+`app/engine/` provides the agent execution framework; callers assemble it through
+its runtime wrapper, factory and middleware.
+
 `app/engine/` groups code by responsibility. Subpackages use singular nouns,
 and module names avoid repeating their package name:
 
