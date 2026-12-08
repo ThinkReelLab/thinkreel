@@ -7,7 +7,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import MessagesState
 
-from app.engine.agentic_model import AgenticMessage
+from app.engine.schema import Message
 
 logger = logging.getLogger(__name__)
 
@@ -103,34 +103,34 @@ class SessionUtils:
             return []
 
     @staticmethod
-    def conversation_to_message(conversation: Conversation) -> AgenticMessage | None:
+    def conversation_to_message(conversation: Conversation) -> Message | None:
         if not conversation:
             return None
         if conversation["role"] == "user":
-            return AgenticMessage(role="user", content=conversation["content"].get("user_input", ""))
+            return Message(role="user", content=conversation["content"].get("user_input", ""))
         elif conversation["role"] == "assistant":
-            return AgenticMessage(role="assistant", content=conversation["content"].get("response_content", ""))
+            return Message(role="assistant", content=conversation["content"].get("response_content", ""))
         else:
             return None
 
     @staticmethod
     def conversation_to_raw_messages(conversations: list[Conversation],
-                                     message_limit: int = 6, single_message_length: int = 8000) -> list[AgenticMessage] | None:
+                                     message_limit: int = 6, single_message_length: int = 8000) -> list[Message] | None:
         result = []
         if not conversations:
             return result
         for conversation in conversations[-message_limit:]:
             if conversation["role"] == "user":
-                result.append(AgenticMessage(role="user", content=conversation["content"].get("user_input", "")))
+                result.append(Message(role="user", content=conversation["content"].get("user_input", "")))
                 continue
             if conversation["role"] != "assistant":
                 continue
             if not conversation["content"].get("raw_msgs"):
-                result.append(AgenticMessage(role="assistant", content=conversation["content"].get("response_content", "")))
+                result.append(Message(role="assistant", content=conversation["content"].get("response_content", "")))
                 continue
             for msg in conversation["content"]["raw_msgs"]:
                 if msg["role"] == "assistant":
-                    result.append(AgenticMessage(
+                    result.append(Message(
                         role=msg.get("role"),
                         content=msg.get("content"),
                         tool_calls=msg.get("tool_calls"),
@@ -139,7 +139,7 @@ class SessionUtils:
                     content = msg.get("content")
                     if len(content) > single_message_length:
                         content = content[:single_message_length] + "...(truncated cause content too long)"
-                    result.append(AgenticMessage(
+                    result.append(Message(
                         role=msg.get("role"),
                         content=content,
                         tool_call_id=msg.get("tool_call_id"),

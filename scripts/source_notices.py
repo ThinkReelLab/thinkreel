@@ -86,6 +86,8 @@ def notice(path, holder, year):
 def proposed(path, root, author, holder, year, replace_identity=False):
     original = path.read_bytes()
     text = original.decode("utf-8-sig")
+    if re.search(r"(?m)^# Licensed under the Apache License, Version 2\.0", text):
+        return path, original, original, True
     before, body = preamble(text, path.suffix, path.name)
     existing = OWN_NOTICE.match(body) or LEGACY_NOTICE.match(body)
     if existing and not replace_identity and (
@@ -96,7 +98,7 @@ def proposed(path, root, author, holder, year, replace_identity=False):
     if not before:
         before, body = preamble(body, path.suffix, path.name)
     upstream = COPYRIGHT.search(body)
-    skill = "app/engine/skills/library/seedance-generation/" in path.relative_to(root).as_posix()
+    skill = "app/engine/skill/library/seedance-generation/" in path.relative_to(root).as_posix()
     if upstream or skill:
         # 逐字节保留上游文件；以附加方式提供署名。
         # Preserve upstream files byte-for-byte; attribution is additive.

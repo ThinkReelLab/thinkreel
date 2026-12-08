@@ -13,6 +13,25 @@
 业务校验与制作规则位于 `app/server/service/`；`context` 通过存储接口读写数据，
 `protocol` 定义传输事件，事件生产与订阅由运行时和服务层负责。
 
+### Agent 引擎命名
+
+`app/engine/` 按职责组织，子包采用单数名词，模块名不重复包名：
+
+| 模块或子包 | 职责 |
+| --- | --- |
+| `config.py`、`schema.py` | `AgentConfig`、`SkillConfig`、`SubagentConfig` 配置，以及 `Message`、`MessageState` 消息结构 |
+| `factory.py`、`runtime.py` | `AgentFactory` 装配执行图；`AgentRuntime` 包装事件流与资源释放 |
+| `entry.py`、`builder.py` | 前者通过 `llm`、`checkpointer`、`backend` 注入依赖；后者接受模型、沙箱等便捷配置参数 |
+| `offline.py`、`usage.py`、`cache.py` | `OfflineModel` 离线模型、`UsageTracker` 用量跟踪、`AgentCache` 缓存 |
+| `skill/`、`subagent/`、`tool/` | 技能加载与内置素材、子代理注册、工具定义与执行 |
+| `middleware/` | 按作用命名模块，如 `artifact`、`budget`、`compaction`、`permission` |
+| `sandbox/` | `local`、`daytona`、`e2b`、`volc` 实现；`volcengine/` 封装供应商客户端和凭证 |
+| `utility/` | 引擎共用的配置合并、消息分块及日志工具 |
+
+调用链为 `ChatRuntime → AgentRuntime → AgentFactory → 执行图`。内置技能源位于
+`app/engine/skill/library/`，装配时仍暂存到工作区的 `skills/dir_0/`，
+供执行图和工具读取。
+
 协议类按事件含义命名，模块名说明类别：
 
 | 模块 | 主要类型与职责 |
@@ -466,7 +485,7 @@ flowchart LR
     API --> Chat[ChatRuntime]
     Chat --> SM[SessionManager / Conversation / SessionUtils]
     Chat --> MM[MemoryManager / 长期偏好]
-    Chat --> DM[AgentCache / DeepAgent]
+    Chat --> DM[AgentCache / AgentRuntime]
     DM --> AF[原 AgentFactory]
     AF --> LC[LangChain 文本模型]
     AF --> SK[原技能加载机制 / SKILL.md]
@@ -481,10 +500,10 @@ flowchart LR
 
 | 原工程模块 | 当前实际复用方式 |
 | --- | --- |
-| `app/engine/core/config.py`、`factory.py` | 保留配置、技能装配、工具、中间件、沙箱、子代理与租户扩展；注入文本模型及异步检查点 |
-| `app/engine/deep_agent.py`、`cache.py` | 运行包装和会话/模型缓存；替换旧 wheel、Redis 与 OAuth 耦合 |
-| `app/engine/skills/loader.py`、`skills/library/` | 保留技能加载机制，九项短视频技能覆盖策划到发布复盘；工厂将技能暂存到会话工作区 |
-| `app/engine/subagents/definitions.py` | 保留动态注册与发现；默认专家改为编剧、视觉导演、后期 |
+| `app/engine/config.py`、`factory.py` | 保留配置、技能装配、工具、中间件、沙箱、子代理与租户扩展；注入文本模型及异步检查点 |
+| `app/engine/runtime.py`、`cache.py` | 运行包装和会话/模型缓存；替换旧 wheel、Redis 与 OAuth 耦合 |
+| `app/engine/skill/loader.py`、`skill/library/` | 保留技能加载机制，九项短视频技能覆盖策划到发布复盘；工厂将技能暂存到会话工作区 |
+| `app/engine/subagent/registry.py` | 保留动态注册与发现；默认专家改为编剧、视觉导演、后期 |
 | `app/engine/middleware/`、`sandbox/`、`checkpoint/` | 默认受限文件系统；Daytona/E2B/Volc 使用独立扩展；检查点支持 memory/sqlite/custom，旧 LanceDB 明确不支持当前协议 |
 | `app/context/session_memory_state.py` | 沿用消息结构、原始工具轮次、精简/转换助手函数；当前运行调用其记忆检索接口 |
 | `app/context/session_manager.py`、`memory_manager.py` | 异步接口、消息 ID 与记忆语义；SQL 实体/正文引用与批量分页 |

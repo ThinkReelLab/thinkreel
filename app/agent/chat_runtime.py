@@ -20,11 +20,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from app.engine.core.config import AgentConfig, SkillsConfig, SubAgentConfig
-from app.engine.deep_agent import DeepAgent
-from app.engine.mock_model import ProductionMockModel
-from app.engine.model_usage_callback import ModelUsageCallback
-from app.engine.subagents.definitions import subagent_registry
+from app.engine.config import AgentConfig, SkillConfig, SubagentConfig
+from app.engine.runtime import AgentRuntime
+from app.engine.offline import OfflineModel
+from app.engine.usage import UsageTracker
+from app.engine.subagent.registry import subagent_registry
 from app.engine.cache import AgentCache
 from app.domain import Decision, Submit, Stage, ScriptRevision
 from app.server.service.production_estimate_service import production_estimate
@@ -37,9 +37,9 @@ from app.context.session_manager import SessionManager
 from app.context.session_memory_state import SessionUtils
 from app.storage.local_store import Conflict
 from app.artifact.artifact_store import ArtifactStore
-from app.engine.middleware.artifact_middleware import ArtifactMiddleware
-from app.engine.middleware.chat_step_budget_middleware import ChatStepBudgetMiddleware
-from app.engine.middleware.public_tool_error_middleware import PublicToolErrorMiddleware
+from app.engine.middleware.artifact import ArtifactMiddleware
+from app.engine.middleware.budget import ChatStepBudgetMiddleware
+from app.engine.middleware.error import PublicToolErrorMiddleware
 from app.domain.chat_commands import ChatRequest, SessionCreate, ChatAction
 from app.prompt.loader import load
 from app.storage.repository import create_repository
@@ -56,7 +56,7 @@ from app.utils.chat_messages import current_chat_event
 __all__ = ["ChatRuntime", "ChatRequest", "SessionCreate", "ChatAction"]
 
 logger = logging.getLogger(__name__)
-SKILLS = Path(__file__).resolve().parents[1] / "engine/skills/library"
+SKILLS = Path(__file__).resolve().parents[1] / "engine/skill/library"
 PROMPT = load("agentic/video_agent.md")
 
 
@@ -381,7 +381,7 @@ class ChatRuntime:
         return production_tools(self, session_id)
 
     def make_agent(self, session_id, model_id, spec):
-        model = ProductionMockModel() if self.settings.mode == "mock" else ChatOpenAI(
+        model = OfflineModel() if self.settings.mode == "mock" else ChatOpenAI(
             model=spec.model, api_key=os.environ[spec.key_env], base_url=spec.base_url,
             max_tokens=spec.max_tokens, temperature=spec.temperature, timeout=90, max_retries=0,
             extra_body={"thinking": {"type": spec.thinking}} if spec.thinking else None)
@@ -389,12 +389,12 @@ class ChatRuntime:
         config = AgentConfig(system_prompt=PROMPT, tools=tools,
             middlewares=[ArtifactMiddleware(ArtifactStore(self.service.media)), ChatStepBudgetMiddleware(),
                          PublicToolErrorMiddleware()],
-            skills=SkillsConfig(directories=[str(SKILLS)]),
-            subagents=[SubAgentConfig(**s.model_dump(exclude={"model"})) for s in subagent_registry.list_all()],
+            skills=SkillConfig(directories=[str(SKILLS)]),
+            subagents=[SubagentConfig(**s.model_dump(exclude={"model"})) for s in subagent_registry.list_all()],
             runnable_config={"recursion_limit": self.settings.chat_recursion_limit})
         workspace = self.settings.data_dir / "workspaces" / session_id
         workspace.mkdir(parents=True, exist_ok=True)
-        return DeepAgent(config, model=model, checkpointer=self.checkpointer,
+        return AgentRuntime(config, model=model, checkpointer=self.checkpointer,
                          backend=FilesystemBackend(root_dir=workspace, virtual_mode=True))
 
     async def prepare(self, session_id, request):
@@ -541,7 +541,7 @@ class ChatRuntime:
             await emit(RunStarted, title="ThinkReel 正在处理")
             config = {"recursion_limit": self.settings.chat_recursion_limit,
                 "configurable": {"thread_id": session_id}, "callbacks": [
-                ModelUsageCallback(self.service.storage, session_id, model_id, spec, self.settings.mode)]}
+                UsageTracker(self.service.storage, session_id, model_id, spec, self.settings.mode)]}
             logger.info("对话开始 session=%s run=%s recursion_limit=%s",
                         session_id, request.request_id, self.settings.chat_recursion_limit)
             async for event in agent.astream(messages, config):

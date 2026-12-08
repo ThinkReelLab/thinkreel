@@ -28,7 +28,7 @@ flowchart LR
     F --> A
 ```
 
-Implementation: `app/agent/production_tools.py`, `app/utils/web_search.py`. Legacy `app/engine/tools/web_search_tool.py` accepts `include_raw_content` for compatibility but still returns summaries only.
+Implementation: `app/agent/production_tools.py`, `app/utils/web_search.py`. Legacy `app/engine/tool/search.py` accepts `include_raw_content` for compatibility but still returns summaries only.
 
 | Parameter | Values and defaults |
 | --- | --- |

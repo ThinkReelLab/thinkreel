@@ -18,9 +18,9 @@ FEATURES = {
              "requests", "tenacity", "cachetools", "sqlalchemy", "pymysql", "redis", "opensearchpy"],
     "object-storage": ["oss2", "qcloud_cos", "tos"],
     "search": ["httpx", "app.utils.web_search"],
-    "sandbox-daytona": ["daytona", "app.engine.sandbox.daytona_sandbox"],
-    "sandbox-e2b": ["e2b", "app.engine.sandbox.e2b_sandbox"],
-    "sandbox-volc": ["agent_sandbox", "volcenginesdkvefaas", "app.engine.sandbox.volc_sandbox"],
+    "sandbox-daytona": ["daytona", "app.engine.sandbox.daytona"],
+    "sandbox-e2b": ["e2b", "app.engine.sandbox.e2b"],
+    "sandbox-volc": ["agent_sandbox", "volcenginesdkvefaas", "app.engine.sandbox.volc"],
     "dev": ["ruff", "build", "packaging"],
     "audio": ["faster_whisper", "av"],
 }

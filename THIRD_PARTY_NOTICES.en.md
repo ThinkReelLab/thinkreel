@@ -4,17 +4,17 @@
 
 Root `LICENSE` is the public AGPL-3.0-only license for ThinkReel's original code. The [commercial EULA translation](LICENSE.commercial.en.md) describes a separately agreed alternative; the Chinese original controls. Neither overrides previously granted third-party rights. This inventory records known upstream notices in current source; it is not a full dependency license audit.
 
+Original Python source in `app/engine/` uses ThinkReel's AGPL-3.0-only or commercial
+licensing option and is not third-party material in the table below.
+
 | Material | Existing ownership/license | Included material |
 | --- | --- | --- |
-| `app/engine/core/config.py`, `factory.py` | Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.; Apache-2.0 | File headers and complete license below |
-| `app/engine/sandbox/`: `base_sandbox.py`, `daytona_sandbox.py`, `e2b_sandbox.py`, `local_sandbox.py`, `volc_sandbox.py`, `utils/volc_open_api_client.py` | Same; Apache-2.0 | File headers and complete license below |
-| `app/engine/utils/config_utils.py`, `logger.py` | Same; Apache-2.0 | File headers and complete license below |
-| `app/engine/skills/library/seedance-generation/` | Workflow adaptation of byted-seedance-video-generate; Apache-2.0 | Its `SOURCES.md`, `LICENSE.txt` |
+| `app/engine/skill/library/seedance-generation/` | Workflow adaptation of byted-seedance-video-generate; Apache-2.0 | Its `SOURCES.md`, `LICENSE.txt` |
 | React, React DOM, Scheduler and bundled frontend dependencies | Original licenses; React family MIT; existing license comments retained in builds | Installed package LICENSE files and MIT text below |
 | Other Python/frontend dependencies | Each package's own license; not replaced by project licensing | `pyproject.toml`, locks, installed metadata and license texts |
 | Narration in `docs/demo/` | Synthesized using installed macOS voices; no voice models/system software included; their conditions are not replaced by AGPL/commercial EULA | [Demo provenance](docs/demo/README.en.md) |
 
-The full Apache-2.0 text is included at [LICENSE.txt](app/engine/skills/library/seedance-generation/LICENSE.txt). Preserve existing headers and source notices. Mark modifications to upstream files as their license requires; retain upstream NOTICE files when supplied and required. Commercial provenance markers are added only to original-code copies without those upstream notices.
+The full Apache-2.0 text is included at [LICENSE.txt](app/engine/skill/library/seedance-generation/LICENSE.txt). Preserve existing headers and source notices. Mark modifications to upstream files as their license requires; retain upstream NOTICE files when supplied and required. Commercial provenance markers are added only to original-code copies without those upstream notices.
 
 Bundled React, React DOM and Scheduler retain this MIT notice:
 

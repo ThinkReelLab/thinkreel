@@ -6,7 +6,7 @@ name = "thinkreel"
 version = "2.0.0"
 description = "An AI agent that turns stories into finished videos."
 license = "(AGPL-3.0-only OR LicenseRef-ThinkReel-Commercial) AND Apache-2.0 AND MIT"
-license-files = ["LICENSE", "LICENSE.commercial.md", "THIRD_PARTY_NOTICES.md", "app/engine/skills/library/seedance-generation/LICENSE.txt"]
+license-files = ["LICENSE", "LICENSE.commercial.md", "THIRD_PARTY_NOTICES.md", "app/engine/skill/library/seedance-generation/LICENSE.txt"]
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastapi>=0.165.0,<0.166",
@@ -58,7 +58,7 @@ include = ["app*"]
 exclude = ["*.__pycache__", "*.__pycache__.*"]
 
 [tool.setuptools.package-data]
-app = ["static/index.html", "static/assets/*", "engine/skills/library/**/*", "engine/configs/*.yaml", "prompt/**/*.md", "**/*.license"]
+app = ["static/index.html", "static/assets/*", "engine/skill/library/**/*", "engine/configs/*.yaml", "prompt/**/*.md", "**/*.license"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]

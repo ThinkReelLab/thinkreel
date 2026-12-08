@@ -4,18 +4,18 @@
 `LICENSE.commercial.md` 是须另行约定的商业授权选项。两者均不覆盖第三方已经授予的权利。
 本清单记录当前源码中的已知上游声明；它不是依赖树的完整许可审计。
 
+`app/engine/` 的原创 Python 源码按 ThinkReel 的 AGPL-3.0-only 或商业授权选项许可，
+不属于下表中的第三方材料。
+
 | 材料 | 已有权利声明及许可 | 随附材料 |
 | --- | --- | --- |
-| `app/engine/core/config.py`、`factory.py` | Copyright (c) 2025 Beijing Volcano Engine Technology Co., Ltd. and/or its affiliates.; Apache-2.0 | 文件头及下述完整许可文本 |
-| `app/engine/sandbox/` 下的 `base_sandbox.py`、`daytona_sandbox.py`、`e2b_sandbox.py`、`local_sandbox.py`、`volc_sandbox.py`、`utils/volc_open_api_client.py` | 同上；Apache-2.0 | 文件头及下述完整许可文本 |
-| `app/engine/utils/config_utils.py`、`logger.py` | 同上；Apache-2.0 | 文件头及下述完整许可文本 |
-| `app/engine/skills/library/seedance-generation/` | 基于 byted-seedance-video-generate 的工作流适配；Apache-2.0 | 该目录的 `SOURCES.md`、`LICENSE.txt` |
+| `app/engine/skill/library/seedance-generation/` | 基于 byted-seedance-video-generate 的工作流适配；Apache-2.0 | 该目录的 `SOURCES.md`、`LICENSE.txt` |
 | React、React DOM、Scheduler 及前端构建产物中的依赖代码 | 依各自许可证；React 系列为 MIT，构建产物保留已有许可注释 | 安装后的对应包 LICENSE 及下述前端声明 |
 | Python 与前端其他外部依赖 | 依各包许可证，不能由本项目许可证替代 | `pyproject.toml`、锁文件及安装后的包元数据和许可文本 |
 | `docs/demo/` 的解说音轨 | 由 macOS 已安装的 Tingting 语音合成输出；不包含语音模型或系统软件，相关使用条件不由 AGPL 或商业 EULA 替代 | [演示来源说明](docs/demo/README.md) |
 
 Apache-2.0 完整许可随源码保存在
-[`app/engine/skills/library/seedance-generation/LICENSE.txt`](app/engine/skills/library/seedance-generation/LICENSE.txt)。
+[`app/engine/skill/library/seedance-generation/LICENSE.txt`](app/engine/skill/library/seedance-generation/LICENSE.txt)。
 保留所有现有文件头和来源声明；修改上游文件时还须依原许可标明修改，若上游提供 NOTICE，
 分发时须依其要求一并保留。商业交付标识只添加到没有这些上游声明的自有文件副本。
 

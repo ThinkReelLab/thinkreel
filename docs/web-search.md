@@ -28,7 +28,7 @@ flowchart LR
     F --> A
 ```
 
-实现位于 `app/agent/production_tools.py` 和 `app/utils/web_search.py`。兼容入口 `app/engine/tools/web_search_tool.py` 接受旧 `include_raw_content` 参数，但仍只返回摘要。
+实现位于 `app/agent/production_tools.py` 和 `app/utils/web_search.py`。兼容入口 `app/engine/tool/search.py` 接受旧 `include_raw_content` 参数，但仍只返回摘要。
 
 | 参数 | 取值与默认值 |
 | --- | --- |

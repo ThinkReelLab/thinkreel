@@ -22,6 +22,26 @@ ThinkReel connects conversational planning to durable production services. The A
 | `frontend/src/`, `app/static/` | React/API/SSE state and wheel-bundled build artifacts |
 | `app/cli/` | POST API client |
 
+### Agent engine naming
+
+`app/engine/` groups code by responsibility. Subpackages use singular nouns,
+and module names avoid repeating their package name:
+
+| Module or subpackage | Responsibility |
+| --- | --- |
+| `config.py`, `schema.py` | `AgentConfig`, `SkillConfig`, `SubagentConfig` configuration and `Message`, `MessageState` message structures |
+| `factory.py`, `runtime.py` | `AgentFactory` assembles the execution graph; `AgentRuntime` wraps event streaming and resource cleanup |
+| `entry.py`, `builder.py` | The former injects `llm`, `checkpointer`, `backend`; the latter accepts convenience options for models and sandboxes |
+| `offline.py`, `usage.py`, `cache.py` | `OfflineModel`, `UsageTracker` and `AgentCache` |
+| `skill/`, `subagent/`, `tool/` | Skill loading and bundled resources, subagent registration, tool definitions and execution |
+| `middleware/` | Modules named by purpose, such as `artifact`, `budget`, `compaction`, `permission` |
+| `sandbox/` | `local`, `daytona`, `e2b`, `volc` implementations; `volcengine/` contains the provider client and credentials |
+| `utility/` | Shared configuration merging, message chunks and logging |
+
+The call chain is `ChatRuntime → AgentRuntime → AgentFactory → execution graph`.
+Bundled skills live in `app/engine/skill/library/` and are staged into the
+workspace at `skills/dir_0/` for the graph and tools to read.
+
 Protocol classes describe event meaning; module names identify each category:
 
 | Module | Main types and responsibilities |
@@ -208,7 +228,7 @@ Rejected video inputs can reuse a verified same-project replacement when origina
 
 ## Agent framework and persistent streams
 
-The engine retains factory configuration, skills/tools/middleware/sandbox/subagent extension, DeepAgent/cache wrappers, dynamic specialists and async checkpoint injection. Current default experts are writer, visual director and postproduction. Default sandbox is restricted filesystem; Daytona/E2B/Volc use optional extensions. Checkpoints support memory/sqlite/custom; old LanceDB does not implement the current protocol.
+The engine retains factory configuration, skills/tools/middleware/sandbox/subagent extension, AgentRuntime/cache wrappers, dynamic specialists and async checkpoint injection. Current default experts are writer, visual director and postproduction. Default sandbox is restricted filesystem; Daytona/E2B/Volc use optional extensions. Checkpoints support memory/sqlite/custom; old LanceDB does not implement the current protocol.
 
 SessionManager/MemoryManager retain async APIs, message identity and memory semantics, now through paginated SQL/body references. Protocol RUN/TEXT_MESSAGE/TOOL_CALL/STATE_SNAPSHOT events remain compatible. Logging, date/text/serialization utilities and installation entry purposes are reused.
 
