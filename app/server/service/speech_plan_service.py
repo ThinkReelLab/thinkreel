@@ -15,7 +15,7 @@ import unicodedata
 from app.domain.entities import SpeechLine
 from app.domain.commands import Cue
 from app.domain.narration import audio_source, estimate_narration
-from app.domain.subtitle import SpeechTimelineError, validate_subtitle_cues
+from app.domain.subtitle import SpeechTimelineError, canonical_subtitle_cues
 from app.server.service.speech_beat_service import ensure_speech_beats, validate_speech_beats
 from app.server.service.async_io import run_io
 from app.utils.time import now
@@ -91,7 +91,7 @@ class SpeechPlanOperations:
             after.voice_history = [dict(value) for value in before.voice_history]
             if before.subtitle_cues and not after.subtitle_cues:
                 after.subtitle_cues = [cue.model_copy(deep=True) for cue in before.subtitle_cues]
-            if before.subtitle_cues and before.subtitle_cues != after.subtitle_cues:
+            if before.subtitle_cues and canonical_subtitle_cues(before) != canonical_subtitle_cues(after):
                 raise SpeechTimelineError(f"镜头 {before.order} 静默字幕原稿被声音修订改动，已保留原稿")
         if native_audio:
             def native(shot):
@@ -370,9 +370,12 @@ class SpeechPlanOperations:
     def compile_speech_prompt(self, project, shot, spec, prompt):
         from app.server.service.storyboard_capability_service import image_instruction_text
 
-        if not (shot.voice or shot.remote or shot.clip):
+        mutable = not (shot.voice or shot.remote or shot.clip)
+        if mutable:
             ensure_speech_beats(shot)
-        validate_subtitle_cues(shot)
+        captions = canonical_subtitle_cues(shot)
+        if mutable:
+            shot.subtitle_cues = captions
         try:
             validate_speech_beats(shot)
         except ValueError as error:

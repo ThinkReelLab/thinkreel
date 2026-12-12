@@ -248,6 +248,10 @@ class ProjectStorageService:
             old = active.get(purpose)
             if old and old["state"] == state:
                 continue
+            if old and purpose.startswith("asset:") and state.get("replacement_job_id") and (
+                    old["state"].get("replacement_job_id") != state["replacement_job_id"]):
+                operation_writes.append(({**old, "active": False, "revision": old["revision"] + 1}, old["revision"]))
+                old = None
             if old and purpose.startswith("shot:") and any(
                     old["state"].get(slot, {}).get("status") in {"submitting", "failed"} and not state.get(slot)
                     for slot in ("remote", "voice")):

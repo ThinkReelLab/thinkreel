@@ -26,8 +26,11 @@ from app.server.service.script_revision_service import ScriptRevisionOperations
 from app.server.service.image_recovery_service import ImageRecoveryOperations
 from app.server.service.storyboard_capability_service import StoryboardCapabilityOperations
 from app.server.service.storyboard_plan_service import StoryboardPlanOperations
+from app.server.service.storyboard_recovery_service import StoryboardRecoveryOperations
 from app.server.service.visual_review_service import VisualReviewOperations
 from app.server.service.reference_prompt_service import ReferencePromptOperations
+from app.server.service.variant_service import VariantOperations
+from app.server.service.project_edit_service import ProjectEditOperations
 from app.domain.errors import Pending as Pending
 from datetime import datetime, timezone
 import json
@@ -80,11 +83,11 @@ def artifact_changes(previous, current):
     return {"changes": changes, "removed": removed}
 
 
-class ProductionService(GenerationOperations, StageOperations, NarrationOperations, NarrationVoiceOperations, VideoRecoveryOperations, ReferenceOperations,
+class ProductionService(GenerationOperations, StageOperations, StoryboardRecoveryOperations, VariantOperations, NarrationOperations, NarrationVoiceOperations, VideoRecoveryOperations, ReferenceOperations,
                         CreativeQualityOperations, ProductionPreflightOperations, SubtitleOperations, AudioExportOperations,
                         SpeechPlanOperations, ScriptRevisionOperations, StoryboardCapabilityOperations, ImageRecoveryOperations,
                         StoryboardPlanOperations, ModelSelectionOperations, VideoRemakeOperations, EditingOperations,
-                        VisualReviewOperations, ReferencePromptOperations):
+                        VisualReviewOperations, ReferencePromptOperations, ProjectEditOperations):
     def __init__(self, storage, settings):
         self.storage = production_store(storage, settings)
         self.settings = settings
@@ -247,9 +250,9 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
         self.storage.save("production_notes", note)
         return note
 
-    def create(self, brief: Brief):
+    def create(self, brief: Brief, *, resolve_requirements=True):
         from app.server.service.brief_service import resolve_brief
-        brief = resolve_brief(brief)
+        brief = resolve_brief(brief) if resolve_requirements else brief
         self.settings.validate_brief(brief)
         project = Project(brief=brief, mode=self.settings.mode)
         body = project.model_dump()
@@ -637,6 +640,11 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
             raise ValueError("分集编号不能重复")
         if request.stage in {Stage.SCRIPT, Stage.DISCOVER, Stage.REFERENCES, Stage.VARIANTS} and request.episode_numbers:
             raise ValueError("此阶段属于全剧制作，不支持限定分集")
+        if request.variant_index is not None:
+            self.check_variant_rebuild(project, request.asset_ids[0], request.variant_index)
+            job = self.new_job(project, request, idempotency_key, [])
+            self.storage.save("jobs", job)
+            return job
         if request.stage == Stage.EDIT and numbers and all(self.episode(project, n).postproduction for n in numbers):
             if any(not self.episode(project, n).shots or not all(
                     s.clip.get("file") for s in self.episode(project, n).shots) for n in numbers):
@@ -657,6 +665,8 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
                     project, episode, targets,
                     allow_local_recovery=request.stage in {Stage.AUTO, Stage.OPTIMIZE, Stage.VIDEO},
                     allow_stalled_shots=request.stage == Stage.AUTO)
+        if request.stage in {Stage.AUTO, Stage.STORYBOARD}:
+            self.require_storyboard_text_recovery(project, numbers)
         self.validate_stage(project, request.stage, numbers)
         for asset_id in request.asset_ids or []:
             self.asset(project, asset_id)
@@ -842,8 +852,14 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
                 project.text_cache[f"retry:{key}:{uid()}"] = {
                     **cache, "status": "superseded", "previous_status": cache["status"],
                     "original_key": key, "retry_authorized_at": now(), "retry_job_id": job["id"]}
-        if job["stage"] != Stage.POSTPROCESS:
+        payload = job.get("payload", {})
+        if payload.get("variant_index") is not None:
+            self.check_variant_rebuild(project, payload["asset_ids"][0], payload["variant_index"], job["id"])
+        elif job["stage"] != Stage.POSTPROCESS:
             self.validate_stage(project, Stage(job["stage"]), job["episode_numbers"])
+            if job["stage"] in {Stage.AUTO, Stage.STORYBOARD} and not payload.get("storyboard_recovery"):
+                self.require_storyboard_text_recovery(project, job["episode_numbers"] or
+                                                      [e.script.number for e in project.episodes])
         job["status"], job["cancel_requested"], job["error"] = "queued", False, ""
         if selected:
             revision = job["revision"]
@@ -866,6 +882,14 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
                            "model": cache.get("model"), "submitted_at": cache.get("submitted_at"),
                            "requires_paid_retry": cache["status"] in {"submitting", "invalid"}})
         for episode in project.episodes:
+            storyboard_pending = self.storyboard_text_recovery(project, episode)
+            if storyboard_pending:
+                key, cache, scope = storyboard_pending
+                values.append({"input_key": key, "episode_number": episode.script.number,
+                               "operation": "storyboard", "job_id": scope["job_id"],
+                               "start": scope["start"], "end": scope["end"],
+                               "http_status": cache.get("failure", {}).get("http_status"),
+                               "status": "submitting", "requires_paid_retry": True})
             for name in ("quality_optimization", "quality_verification"):
                 state = episode.storyboard_draft.get(name, {})
                 key = (self.quality_text_key(project, episode) if name == "quality_optimization"
@@ -1038,6 +1062,10 @@ class ProductionService(GenerationOperations, StageOperations, NarrationOperatio
         if not project.selected_script:
             return self.recover_script_text(project, number, input_key, allow_paid_retry, idempotency_key)
         episode = self.episode(project, number)
+        storyboard_pending = self.storyboard_text_recovery(project, episode)
+        if storyboard_pending and storyboard_pending[0] == input_key:
+            return self.queue_storyboard_text_recovery(
+                project, number, input_key, allow_paid_retry, idempotency_key, storyboard_pending[2])
         state = episode.storyboard_draft.get("quality_optimization", {})
         verification = episode.storyboard_draft.get("quality_verification", {})
         if verification.get("pending_input_key") == input_key:

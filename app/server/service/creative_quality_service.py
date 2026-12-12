@@ -2096,6 +2096,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                     else:
                         revised = await self.text(project, prompt, type(result), result.model_dump())
             except (TextOutputError, TextSubmissionUnconfirmed) as error:
+                if hasattr(result, "shots") and isinstance(error, TextSubmissionUnconfirmed):
+                    raise
                 reason = ("原请求结果待确认，不重复提交" if isinstance(error, TextSubmissionUnconfirmed)
                           else "输出截断" if error.finish_reason == "length" else "格式无效")
                 rejected = f"修订{reason}，已保留上一版可用内容"
@@ -2218,6 +2220,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                         progress["status"] = "improved" if verified_before else "reviewed"
                     remember_best(round_number, accepted=require_verified_gain)
             except (TextOutputError, TextSubmissionUnconfirmed) as error:
+                if hasattr(result, "shots") and isinstance(error, TextSubmissionUnconfirmed):
+                    raise
                 reason = ("原请求结果待确认，不重复提交" if isinstance(error, TextSubmissionUnconfirmed)
                           else "证据或销项结论未能核实" if getattr(error, "invalid_issues", [])
                           else "输出截断" if error.finish_reason == "length" else "格式恢复未成功")

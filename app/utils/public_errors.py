@@ -13,6 +13,20 @@ from app.utils.diagnostics import exception_details
 
 DEFAULT_MESSAGE = "操作未完成，请稍后重试；已完成的内容会保留。"
 RULES = (
+    (r"分镜文本请求遇到模型服务网关超时",
+     "分镜文本请求遇到模型服务网关超时，原稿已保存；请使用本集分镜恢复入口。"),
+    (r"分镜文本请求遇到模型服务异常",
+     "分镜文本请求遇到模型服务异常，原稿已保存；请使用本集分镜恢复入口。"),
+    (r"请确认重试该分镜文本可能再次计费",
+     "重新生成可能再次计费，请确认后再操作。"),
+    (r"分镜文本请求未返回可确认结果",
+     "分镜文本请求未返回可确认结果，原稿已保存；请使用本集分镜恢复入口。"),
+    (r"分镜恢复输入已改变",
+     "分镜恢复输入已改变，无法重试原请求；本次未提交新请求，原草稿已保留。"),
+    (r"参考素材画面计划需处理；已通过的素材可先生成",
+     "参考素材画面计划需处理；已通过的素材可先生成。请查看待处理素材。"),
+    (r"项目创建后画幅、时长和声音方案固定",
+     "当前项目的制作参数已固定，请刷新页面同步实际设置后继续对话；如需修改镜头时长、画幅或声音方案，请新建项目。"),
     (r"参考图画面计划仍有明确冲突|参考图片修复画面计划有冲突|修复响应缺少结构化单帧计划",
      "参考图计划经自动修订仍有冲突，已保留原素材与问题记录。请调整该素材的主体、场景或固定特征后继续；本次尚未提交新的图片请求。"),
     (r"草稿已保存，尚未通过验收",
@@ -120,7 +134,8 @@ DIAGNOSTIC_TEXT = re.compile(
     r"Seedream|Seedance|MiniMax|DeepSeek|OpenAI|langgraph|langchain|"
     r"https?://|/(?:Users|var|tmp|home)/", re.I)
 PRIVATE_KEYS = {"raw_msgs", "text_cache", "diagnostic_fields", "error_location", "traceback",
-                "error_type", "supplier_request_id", "error_code", "error_message", "account_signature"}
+                "error_type", "supplier_request_id", "error_code", "error_message", "account_signature",
+                "reference_request", "reference_request_history"}
 ERROR_PRIVATE_KEYS = {"code", "request_id", "method", "http_status", "url", "model",
                       "provider", "model_id", "api_host", "api_path", "endpoint",
                       "base_url", "response", "request", "headers", "body", "task_id"}
@@ -161,7 +176,8 @@ def public_error(value):
     if re.fullmatch(r"音轨 \d{1,2} (?:无法读取声音，请重新上传有效的 MP3、WAV 或 M4A 文件|"
                     r"的素材开始位置超出音频时长，请减小素材开始秒数)；原成片已保留。", text):
         return text
-    timeline = re.fullmatch(r"镜头 (\d{1,5}) (?:旁白节拍[^\n]*|当前配音时间窗无效[^\n]*|"
+    timeline = re.fullmatch(r"(?:分镜时间轴经两轮纠正仍未通过：)?"
+                            r"镜头 (\d{1,5}) (?:旁白节拍[^\n]*|当前配音时间窗无效[^\n]*|"
                             r"字幕时间轴无效[^\n]*|存在两份不同的静默字幕时间轴[^\n]*|静默字幕原稿[^\n]*)", text)
     if timeline:
         return (f"镜头 {timeline[1]} 的旁白或字幕时间轴未通过检查。请核对该镜头的文字与起止时间；"

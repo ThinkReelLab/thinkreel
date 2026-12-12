@@ -17,7 +17,8 @@ class Evidence(Schema):
 
 class Anchor(Schema):
     source: Literal["asset", "project", "script"]
-    quote: str = Field(min_length=2, max_length=120)
+    # Single-character entity names are valid; grounding, not length, proves identity.
+    quote: str = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
 class Frame(Schema):
@@ -39,6 +40,7 @@ MULTI_FRAME = re.compile(
     r"左右分屏|前后对照|多格拼贴|split[- ]screen|before[- ]and[- ]after|"
     r"first\b.{1,60}\bthen\b", re.I)
 NEGATION = re.compile(r"(?:不|无|避免|禁止|不要|不得)[^，。；;]{0,12}$|\b(?:no|not|without|avoid)\s.{0,20}$", re.I)
+SHOT_CITATION = re.compile(r"^(镜(?:头)?\s*\d+\s*\(\d+(?:\.\d+)?-\d+(?:\.\d+)?s\))\s+(.+)$")
 
 
 def expression_issues(text):
@@ -69,10 +71,21 @@ def normalize_frame_metadata(frame, sources, candidates):
             continue
         # Candidates are actual project entity names, never arbitrary matching attributes.
         for quote in candidates.get(name, []):
-            if 2 <= len(quote) <= 120 and quote in text and update(anchor, name + "_anchor", quote):
+            if 1 <= len(quote) <= 120 and quote.strip() and quote in text and update(anchor, name + "_anchor", quote):
                 break
     for index, evidence in enumerate(normalized.evidence):
-        update(evidence, f"evidence[{index}]", evidence.quote)
+        field = f"evidence[{index}]"
+        if update(evidence, field, evidence.quote):
+            continue
+        # A shot locator may be prepended to a later verbatim excerpt from that same line.
+        # Remove only the locator; never rewrite, join or invent the quoted story text.
+        match = SHOT_CITATION.fullmatch(evidence.quote) if evidence.source == "script" else None
+        if match:
+            locator, quote = match.groups()
+            if (4 <= len(quote) <= 200
+                    and re.search(r"(?m)^[ \t]*" + re.escape(locator) + r"[^\S\r\n]+[^\r\n]*"
+                                  + re.escape(quote), sources.get("script", ""))):
+                update(evidence, field, quote)
     return normalized, repairs
 
 
@@ -118,3 +131,31 @@ def compile_frame(frame, limit, variation=""):
         else:
             omitted.append(name)
     return "。".join([*required[:-1], *selected, control]), omitted
+
+
+def compile_variant(frame, limit, variation):
+    """Reframe the same instant. The master composition is never a variant input."""
+    body = frame.model_copy(update={"composition": ""})
+    # Legacy frames sometimes put camera directives into otherwise physical fields.
+    # Keep the entity or action in mixed clauses; remove only the screen placement.
+    for name in ("subject", "setting", "state", "lighting", "style"):
+        setattr(body, name, physical_details(getattr(frame, name)))
+    body.must_keep = [value for detail in frame.must_keep if (value := physical_details(detail))]
+    base, omitted = compile_frame(body, limit - len(variation) - 1)
+    return variation.rstrip("。") + "。" + base, ["composition", *omitted]
+
+
+def physical_details(text):
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"(^|[，。；;、：:])\s*(?:前|中|后|近|远|背)景(?:为|是)?(?:虚化)?的?", r"\1", text)
+    text = re.sub(r"(?:\d+:\d+\s*)?(?:竖|横)\s*构图|画面\s*(?:中央|中心|中[上下]?部|[上下]半部|底部|[上下左右]侧|[左右][上下])"
+                  r"(?:\s*偏[左右]|主要面积)?|画面[上下]三分之一|"
+                  r"(?:高|低)机位(?:仰[拍视]|俯[拍视])?|广角|(?:正面|侧面)?(?:微距|特写)|"
+                  r"虚化(?:的)?|"
+                  r"(?:a\s+)?(?:wide|medium|close-up|low-angle|high-angle)\s+(?:shot|view|framing)\b|"
+                  r"\b(?:in|at|toward)\s+the\s+(?:(?:upper|lower)\s+)?(?:left|right|center|top|bottom)"
+                  r"\s+(?:of the (?:frame|image)|of frame)\b", "", text, flags=re.I)
+    text = re.sub(r"占据?画面|正面(?=站立|站姿|坐姿)|(?:占据?|位于|从|朝向|呈)\s*(?=[，。；;、]|$)|"
+                  r"\b(?:foreground|background|midground)\b(?=\s*(?:[,.;]|$))", "", text, flags=re.I)
+    return "，".join(part.strip(" ：:，。；;、") for part in re.split(r"[，。；;]+", text)
+                    if part.strip(" ：:，。；;、"))

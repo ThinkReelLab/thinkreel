@@ -82,9 +82,15 @@ export function stageProgress(project, job, next) {
     done = count(scopedAssets, a => a.reference?.status === "ready");
     unit = t("张参考图");
   } else if (stage === "variants") {
-    total = assets.length * project.brief.variants_per_asset;
-    done = assets.reduce((sum, a) => sum + count((a.variants || []).slice(0, project.brief.variants_per_asset),
-      v => v.status === "ready"), 0);
+    const target = variantJobTarget(project, job);
+    if (target) {
+      total = 1;
+      done = target.candidate?.status === "ready" || job.status === "succeeded" ? 1 : 0;
+    } else {
+      total = assets.length * project.brief.variants_per_asset;
+      done = assets.reduce((sum, a) => sum + count((a.variants || []).slice(0, project.brief.variants_per_asset),
+        v => v.status === "ready"), 0);
+    }
     unit = t("张变体图");
   } else if (["storyboard", "prompts", "video"].includes(stage)) {
     total = planned;
@@ -109,10 +115,11 @@ export function stageProgress(project, job, next) {
     unit = t("集成片");
   }
   if (stage === "references" || stage === "variants") {
+    const target = variantJobTarget(project, job);
     const records = stage === "references" ? assets
       .filter(a => !job.payload?.asset_ids?.length || job.payload.asset_ids.includes(a.id))
       .map(a => a.reference || {})
-      : assets.flatMap(a => a.variants || []);
+      : target ? [target.candidate || {}] : assets.flatMap(a => a.variants || []);
     const generating = count(records, r => r.status === "submitting");
     const downloading = count(records, r => r.status === "generated");
     const adapting = count(records, r => r.status === "adapting");
@@ -141,8 +148,18 @@ export function stageProgress(project, job, next) {
   return { stage, done, total, unit, detail, percent };
 }
 
+export function variantJobTarget(project, job) {
+  const index = job?.payload?.variant_index;
+  if (index == null) return null;
+  const asset = project?.assets?.find(item => item.id === job.payload.asset_ids?.[0]);
+  const draft = asset?.preparation?.variant_candidates?.[index];
+  return { asset, index, candidate: draft?.job_id === job.id ? draft.image : null };
+}
+
 export function completedJobResult(job, project) {
   const stage = jobStage(job);
+  if (job.payload?.variant_index != null) return { label: t("候选变体已生成"),
+    detail: t("在对应素材下对照确认，采用后才会更换当前变体。") };
   const fallback = { label: t(stage === "storyboard" ? "分镜已生成" : "本轮已完成"),
     detail: t("本轮任务已结束，请查看制作结果") };
   if (stage !== "edit" || !project) return fallback;

@@ -17,6 +17,7 @@ class ChatRequest(Schema):
     request_id: str = Field(default_factory=uid, pattern=r"^[a-zA-Z0-9_-]{1,100}$",
                             description="会话内幂等请求 ID；重复请求内容必须一致")
     model: str = "auto"
+    project_target: Literal["auto", "current", "new"] = "auto"
     model_overrides: dict[str, str] = Field(default_factory=dict)
     skill: str | None = None
     attachments: list[str] = Field(default_factory=list, max_length=20)
@@ -72,6 +73,8 @@ class ChatAction(Schema):
     request_id: str = Field(default_factory=uid, pattern=r"^[a-zA-Z0-9_-]{1,100}$")
     asset_ids: list[str] = Field(default_factory=list, max_length=100,
                                  description="批量确认的参考素材 ID；仅用于 assets_confirm")
+    variant_index: int | None = Field(default=None, ge=0)
+    candidate_job_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,100}$")
     video_model_id: str | None = Field(default=None, min_length=1, max_length=200)
     video_resolution: str | None = Field(default=None, min_length=1, max_length=40)
     video_ambient_audio: bool | None = None
@@ -87,6 +90,12 @@ class ChatAction(Schema):
                 raise ValueError("批量确认仅支持确认指定参考素材")
         elif self.asset_ids:
             raise ValueError("素材 ID 列表仅适用于批量确认")
+        if self.action in {"variant_rebuild", "variant_apply", "variant_resume"}:
+            if (not self.target_id or self.variant_index is None or self.episode_numbers
+                    or (self.action != "variant_rebuild") != bool(self.candidate_job_id)):
+                raise ValueError("请选择具体素材和变体；继续或替换时须指定候选图")
+        elif self.variant_index is not None or self.candidate_job_id is not None:
+            raise ValueError("变体参数仅用于重做或替换变体")
         if self.action == "video_remake":
             if (not self.allow_paid_retry or not self.video_model_id or not self.video_resolution
                     or not self.episode_numbers or len(self.episode_numbers) > 100

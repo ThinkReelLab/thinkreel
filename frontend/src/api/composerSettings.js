@@ -62,6 +62,8 @@ export function restoreSettings(models, mode, session, storage) {
   const choices = { ...initial };
   for (const kind of modelKinds) {
     if (!choices[kind]) choices[kind] = selectModel(models, mode, kind, "")?.id || "";
+    const serverSelection = kind === "text" ? session?.model_code : session?.model_overrides?.[kind];
+    if (serverSelection) continue;
     const selection = savedChoices?.[kind];
     if (!selection) continue;
     // A removed/unconfigured preference must not replace a working catalog selection.
@@ -78,9 +80,27 @@ export function restoreSettings(models, mode, session, storage) {
     subtitles: session?.delivery?.subtitles || "bilingual",
     contentLanguageChoice: session?.content_language || "",
     ...saved, choices,
-    ...(session?.project_id && typeof session.delivery?.ambient_audio === "boolean"
-      ? { ambientAudio: session.delivery.ambient_audio } : {}),
+    ...(session?.project_id ? {
+      resolution: session.resolution || video?.resolutions?.[0] || "768P",
+      voice: session.voice_id || "",
+      seconds: session.shot_seconds, ratio: session.ratio,
+      imageSize: session.image_size || "",
+      audio: session.native_audio ? "native" : session.voiceover === false ? "silent" : "voiceover",
+      contentLanguageChoice: session.content_language || "",
+      subtitles: session.delivery?.subtitles || "bilingual",
+      ...(typeof session.delivery?.ambient_audio === "boolean"
+        ? { ambientAudio: session.delivery.ambient_audio } : {}),
+    } : {}),
   }, models, mode, session);
+}
+
+// Only accepted setting changes restore the editor; renaming or pinning a chat must not reset it.
+export function sessionSettingsKey(session) {
+  return JSON.stringify([session?.id, session?.project_id, session?.model_code,
+    ...modelKinds.map(kind => session?.model_overrides?.[kind]),
+    session?.resolution, session?.shot_seconds, session?.ratio, session?.image_size,
+    session?.voice_id, session?.native_audio, session?.voiceover, session?.content_language,
+    session?.delivery?.subtitles, session?.delivery?.ambient_audio]);
 }
 
 export function saveSettings(settings, mode, session, storage) {

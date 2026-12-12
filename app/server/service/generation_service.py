@@ -28,9 +28,13 @@ from app.model.providers.image_error import image_error_kind
 from app.model.text_tasks import current_text_task, text_task_spec, SCRIPT_REVIEW_TASKS, compatible_review_profile
 from app.model.provenance import account_signature, original_image_provenance
 from app.domain.narration import generated_audio
-from app.domain.frame import Frame, compile_frame
+from app.domain.frame import Frame, compile_frame, compile_variant
 from app.utils.public_errors import log_failure, public_error
 from app.server.service.budget_service import price_snapshot, settle
+from app.server.service.storyboard_recovery_service import (
+    STORYBOARD_REPLAY_CHANGED, storyboard_failure_message, storyboard_replay_pending,
+    storyboard_request, storyboard_retry_archive,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -201,7 +205,30 @@ class GenerationOperations:
                 if alias_key in project.text_cache:
                     key, cache = alias_key, project.text_cache[alias_key]
                     break
+        storyboard = storyboard_request.get()
+        if storyboard_replay_pending(project, storyboard):
+            if cache and key == storyboard["recovery"]["input_key"]:
+                if spec is None:
+                    model_id, spec = self.settings.choose("text", project.brief)
+                if (cache["status"] != "submitting" or cache["model"] != model_id
+                        or cache.get("profile") != profile or cache.get("input_key", input_key) != input_key):
+                    raise TextSubmissionUnconfirmed(STORYBOARD_REPLAY_CHANGED)
+                project.text_cache[storyboard_retry_archive(storyboard)] = {
+                    **cache, "status": "superseded", "previous_status": "submitting",
+                    "original_key": key, "retry_authorized_at": now(), "retry_job_id": storyboard["job_id"]}
+                del project.text_cache[key]
+                cache = None
+            elif not cache or cache.get("status") == "submitting":
+                # Earlier steps can be read from disk, but the authorization is for
+                # this exact request. Do not silently submit a different prompt.
+                raise TextSubmissionUnconfirmed(STORYBOARD_REPLAY_CHANGED)
         if cache:
+            if storyboard and "start" in storyboard and cache.get("status") == "submitting":
+                if not cache.get("storyboard_scope"):
+                    cache["storyboard_scope"] = {k: v for k, v in storyboard.items() if k != "recovery"}
+                    await run_io(self.save, project)
+                status = cache.get("failure", {}).get("http_status")
+                raise TextSubmissionUnconfirmed(storyboard_failure_message(status))
             return await self.cached_text_result(project, key, schema)
         if spec is None:
             model_id, spec = self.settings.choose("text", project.brief)
@@ -218,6 +245,8 @@ class GenerationOperations:
             metadata["media_scope"] = media_scope
         metadata["billing"] = billing
         metadata.update(schema=schema.__name__, submitted_at=now())
+        if storyboard and "start" in storyboard:
+            metadata["storyboard_scope"] = {k: v for k, v in storyboard.items() if k != "recovery"}
         if ((schema.__name__ == "ScriptOptions"
              or profile and profile.get("task") in {"script", "script_options", *SCRIPT_REVIEW_TASKS})
                 and (project.script_draft.get("candidates")
@@ -288,6 +317,9 @@ class GenerationOperations:
                     await run_io(self.save, project)
                 except Exception:
                     logger.exception("文本响应存档失败 project_id=%s input_key=%s", project.id, key)
+                if (metadata.get("storyboard_scope") and cache["status"] == "submitting"
+                        and cache["failure"].get("http_status") in {502, 503, 504, 522, 523, 524}):
+                    raise TextSubmissionUnconfirmed(storyboard_failure_message(cache["failure"]["http_status"])) from error
                 raise
             finally:
                 response_sink.reset(token)
@@ -341,7 +373,8 @@ class GenerationOperations:
                 model_id, spec = self.settings.choose("image", project.brief)
                 contract = record.get("reference_contract", {})
                 if contract.get("frame"):
-                    expected, _ = compile_frame(Frame.model_validate(contract["frame"]), spec.max_prompt_chars,
+                    compiler = compile_variant if contract.get("variant_framing") else compile_frame
+                    expected, _ = compiler(Frame.model_validate(contract["frame"]), spec.max_prompt_chars,
                                                 contract.get("variation", ""))
                     if prompt != expected:
                         raise ValueError("图片请求与已校验画面计划不一致，尚未提交供应商")

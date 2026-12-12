@@ -5,7 +5,7 @@
 
 import { t } from "./i18n.js";
 
-import { isActiveJob, jobStage } from "./productionProgress.js";
+import { isActiveJob, jobStage, variantJobTarget } from "./productionProgress.js";
 import { productionShots } from "./productionShots.js";
 import { userError } from "./publicErrors.js";
 
@@ -21,6 +21,25 @@ export function currentJob(jobs = []) {
 
 export function recoveryMessage(text = "") {
   return text ? userError(text) : "";
+}
+
+const referencePlanReasons = {
+  evidence: "画面引用的内容无法在原剧本或素材中核对。请补充对应的场景或细节，或导入已有参考图。",
+  anchor: "画面的主体或地点无法与原文对应。请写明具体主体和地点，或导入已有参考图。",
+  multiple_frames: "画面描述混入了多个时刻或拼贴。请改成一个地点、一个时刻，或导入已有参考图。",
+  capacity: "必保留的画面信息超出当前图片模型的长度限制。请精简描述和固定特征，或导入已有参考图。",
+  format: "系统未能整理出完整的单帧画面计划。请简化该素材的画面描述，或导入已有参考图。",
+};
+
+export function referencePlanProblems(project, job) {
+  if (job?.status !== "failed" || !job.id) return [];
+  return (project?.assets || []).flatMap(asset => {
+    const issue = asset.preparation?.reference_plan_issue;
+    if (issue?.job_id !== job.id || !Array.isArray(issue.reasons)) return [];
+    const reasons = issue.reasons.flatMap(reason => Object.hasOwn(referencePlanReasons, reason)
+      ? [t(referencePlanReasons[reason])] : []);
+    return reasons.length ? [{ asset, reasons }] : [];
+  });
 }
 
 export function historicalShots(project, job) {
@@ -44,6 +63,18 @@ export function openHistoricalShots(items, onRecover) {
 
 export function failureSummary(job, project) {
   const text = job?.error || t("任务未完成，请查看错误详情");
+  const target = variantJobTarget(project, job);
+  if (target?.asset) {
+    const status = target.candidate?.status;
+    const reason = status === "generated" ? t("候选图已生成，保存未完成，请在素材卡片继续保存。")
+      : status === "submitting" ? t("供应商未返回可确认的结果。系统不会自动再提交，原图仍可使用。")
+      : `${userError(text)} ${t("原图仍可使用。")}`;
+    return t("「{0}」变体 {1}：{2}", [target.asset.name, target.index + 1, reason]);
+  }
+  const plans = referencePlanProblems(project, job);
+  if (plans.length && text.startsWith("参考素材画面计划需处理；"))
+    return t("参考素材「{0}」的画面计划未通过检查。已通过的素材可继续生成。",
+    [plans.map(({ asset }) => asset.name).join("、")]);
   if (project?.script_draft?.quality_status === "needs_repair"
       && project.script_draft.job_id === job?.id && job?.status === "failed"
       && userError(text) === userError("")) {

@@ -7,19 +7,22 @@ import { t } from "../i18n.js";
 
 import React from "react";
 import { completedJobResult, isActiveJob, latestStep, stageLabels, jobStage } from "../productionProgress";
-import { blockedReferenceShots, orderedJobs, failureSummary, historicalShots, openHistoricalShots } from "../productionJobs";
+import { blockedReferenceShots, orderedJobs, failureSummary, historicalShots, openHistoricalShots, referencePlanProblems } from "../productionJobs";
 import { MediaPreview } from "./MediaPreview";
 
 const statuses = { succeeded: "本轮已完成", failed: "制作失败", cancelled: "已取消" };
 
-function JobResult({ job, project, api, onError, onRecover, latest = false }) {
+function JobResult({ job, project, api, onError, onRecover, onEditReference, textRecoveries, latest = false }) {
   const at = job.updated_at || job.created_at;
   const scoped = historicalShots(project, job);
   const referenceFailures = job.status === "failed" && ["auto", "optimize", "video"].includes(job.stage)
     ? blockedReferenceShots(scoped) : [];
   const shots = jobStage(job) === "video" ? scoped : [];
+  const planProblems = referencePlanProblems(project, job);
   const completed = latest && job.status === "succeeded" ? completedJobResult(job, project) : null;
-  return <article className={`job${latest ? " latest-job" : ""} ${job.status}`} aria-label={latest ? t("最新任务结果") : t("历史任务结果")}>
+  const recovery = textRecoveries.find(item => item.operation === "storyboard" && item.job_id === job.id);
+  return <article id={`production-job-${job.id}`} tabIndex={-1}
+    className={`job${latest ? " latest-job" : ""} ${job.status}`} aria-label={latest ? t("最新任务结果") : t("历史任务结果")}>
     <div className="job-result-head">
       <span>{t(stageLabels[job.stage] || "制作任务")}<span className={`job-status ${job.status}`}>{completed?.label || t(statuses[job.status])}</span>
         {!!job.episode_numbers?.length && t(" · 第 {0} 集", [job.episode_numbers.join("、")])}</span>
@@ -27,7 +30,20 @@ function JobResult({ job, project, api, onError, onRecover, latest = false }) {
     </div>
     {latest && <span className="job-current-label">{t("最新结果")}</span>}
     {job.status === "succeeded" && <p className="job-step">{latestStep(job, latest ? project : undefined)}</p>}
-    {job.status === "failed" && <p className="error">{failureSummary(job, project)}</p>}
+    {job.status === "failed" && <p className="error">{job.storyboard_incident
+      ? t(job.storyboard_incident.gateway_error
+        ? "模型服务返回 HTTP {0}，后续任务已恢复分镜。"
+        : "分镜文本请求中断，后续任务已恢复分镜。", [job.storyboard_incident.gateway_error])
+      : recovery
+      ? t([502, 503, 504, 522, 523, 524].includes(recovery.http_status)
+        ? "模型服务异常（HTTP {0}），分镜草稿已保存。" : "分镜文本请求未返回可确认结果，草稿已保存。",
+      [recovery.http_status]) : failureSummary(job, project)}</p>}
+    {recovery && <a href={`#text-recovery-${recovery.input_key}`}>{t("查看分镜恢复选项")}</a>}
+    {planProblems.map(({ asset, reasons }) => <div key={asset.id}>
+      <b>{asset.name}</b>
+      {reasons.map(reason => <p key={reason}>{reason}</p>)}
+      {onEditReference && <button onClick={() => onEditReference(asset.id)}>{t("修改或导入参考素材")}</button>}
+    </div>)}
     {job.error_id && <p className="muted">{t("问题编号：")}{job.error_id}</p>}
     {onRecover && (referenceFailures.length > 0 || shots.length > 0) && <div className="actions">
       {referenceFailures.length > 0
@@ -38,7 +54,7 @@ function JobResult({ job, project, api, onError, onRecover, latest = false }) {
   </article>;
 }
 
-export default function ProductionJobHistory({ jobs, project, api, onError, onRecover }) {
+export default function ProductionJobHistory({ jobs, project, api, onError, onRecover, onEditReference, textRecoveries = [] }) {
   const terminal = orderedJobs(jobs).filter(job => !isActiveJob(job));
   const latest = jobs.some(isActiveJob) ? null : terminal.at(-1);
   const previous = latest ? terminal.slice(0, -1) : terminal;
@@ -51,9 +67,11 @@ export default function ProductionJobHistory({ jobs, project, api, onError, onRe
     </div>}
     {!!previous.length && <details className="job-history">
       <summary>{t("历史任务记录 ·")}{previous.length}{t("次")}<span>{t("按结束时间从早到晚")}</span></summary>
-      {previous.slice(-8).map(job => <JobResult key={job.id} job={job} project={project} api={api} onError={onError} onRecover={onRecover} />)}
+      {previous.slice(-8).map(job => <JobResult key={job.id} job={job} project={project} api={api} onError={onError}
+        onRecover={onRecover} onEditReference={onEditReference} textRecoveries={textRecoveries} />)}
       {previous.length > 8 && <p className="muted">{t("显示最近 8 次历史任务")}</p>}
     </details>}
-    {latest && <JobResult job={latest} project={project} api={api} onError={onError} onRecover={onRecover} latest />}
+    {latest && <JobResult job={latest} project={project} api={api} onError={onError}
+      onRecover={onRecover} onEditReference={onEditReference} textRecoveries={textRecoveries} latest />}
   </section>;
 }

@@ -9,7 +9,7 @@ import React, { useState } from "react";
 import { completedJobResult, isActiveJob, latestStep, scriptWaitNotice, stageLabels, stageProgress } from "../productionProgress";
 import { productionShots } from "../productionShots";
 import ProductionShots from "./ProductionShots";
-import { failureSummary, historicalShots, openHistoricalShots } from "../productionJobs";
+import { failureSummary, historicalShots, openHistoricalShots, referencePlanProblems } from "../productionJobs";
 import ProductionStop from "./ProductionStop";
 
 export default function ProductionDock({ snapshot, job, api, onError, onRecover, onShowStoryboard, onCancelJob }) {
@@ -20,6 +20,7 @@ export default function ProductionDock({ snapshot, job, api, onError, onRecover,
   const completed = job.status === "succeeded" ? completedJobResult(job, snapshot.project) : null;
   const notice = scriptWaitNotice(job, snapshot.next);
   const history = historicalShots(snapshot.project);
+  const plans = referencePlanProblems(snapshot.project, job);
   return <div className={`production-dock${job.status === "failed" ? " failed" : ""}`}>
     <div className="production-dock-line">
       <div>{active && <i className="progress-dot" />}<b>{active ? t(stageLabels[progress.stage])
@@ -30,7 +31,14 @@ export default function ProductionDock({ snapshot, job, api, onError, onRecover,
             : latestStep(job, snapshot.project))}</span></div>
       <div className="production-dock-actions">
         <ProductionStop job={job} onCancel={onCancelJob} onError={onError} />
-        {onShowStoryboard && snapshot.project.episodes?.length > 0 && <button onClick={() => onShowStoryboard()}>{t("查看分镜 ↑")}</button>}
+        {plans.length > 0 ? <button onClick={() => {
+          const card = document.getElementById(`production-job-${job.id}`);
+          if (card) {
+            card.scrollIntoView({ block: "nearest" });
+            card.focus({ preventScroll: true });
+          }
+        }}>{t("查看待处理素材")}</button> : onShowStoryboard && snapshot.project.episodes?.length > 0
+          && <button onClick={() => onShowStoryboard()}>{t("查看分镜 ↑")}</button>}
         {onRecover && history.length > 0 && <button onClick={() => openHistoricalShots(history, onRecover)}>{t("处理历史镜头")}</button>}
         <span className="production-dock-count" role="status">{!active
           ? items.length ? t("视频片段 {0} / {1} 可预览", [items.filter(item => item.playable).length, items.length]) : ""

@@ -372,9 +372,6 @@ class MediaProcessor:
                 mix = await self.voice_mix(audio, clip, local_cue, shot.narration_start,
                                            background=source == "original_with_voiceover")
             if brief.delivery.subtitles != "none":
-                if shot.subtitle_cues:
-                    from app.domain.subtitle import validate_subtitle_cues
-                    validate_subtitle_cues(shot)
                 local_cues = subtitle_segments(shot, local_cue, subtitle_texts)
                 if native and not shot.clip.get("subtitle_review"):
                     # 原生混合声不能用静音检测确定对白，更不能用镜头长度伪造对齐。

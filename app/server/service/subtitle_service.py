@@ -9,6 +9,7 @@ models.
 import re
 from pydantic import Field
 from app.domain import Schema
+from app.domain.subtitle import bilingual_parts, canonical_subtitle_cues
 
 
 class SubtitleLine(Schema):
@@ -24,22 +25,24 @@ class SubtitleTranslation(Schema):
 class SubtitleOperations:
     async def subtitle_texts(self, project, episode):
         mode = project.brief.delivery.subtitles
+        if mode == "none":
+            return {}
         # Translate both sources. Informational captions cannot suppress speech subtitles.
         entries = []
         for shot in episode.shots:
             if shot.subtitle_cues:
                 entries.extend({"shot_id": f"{shot.id}:caption:{i}", "text": cue.text}
-                               for i, cue in enumerate(shot.subtitle_cues))
+                               for i, cue in enumerate(canonical_subtitle_cues(shot)))
             if shot.narration:
                 entries.append({"shot_id": shot.id, "text": shot.narration})
-        if mode == "none" or not entries:
+        if not entries:
             return {}
         texts = {}
         untranslated = []
         for entry in entries:
-            bilingual = re.fullmatch(r"(.+[\u3400-\u9fff].*?)\s*/\s+([^\u3400-\u9fff]+)", entry["text"])
-            if bilingual and re.search(r"[A-Za-z]", bilingual[2]):
-                zh, en = (part.strip() for part in bilingual.groups())
+            bilingual = bilingual_parts(entry["text"])
+            if bilingual:
+                zh, en = (part.strip() for part in bilingual)
                 texts[entry["shot_id"]] = zh if mode == "zh" else en if mode == "en" else zh + "\n" + en
             else:
                 untranslated.append(entry)

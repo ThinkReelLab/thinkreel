@@ -151,6 +151,10 @@ SUBTITLE_GUIDANCE = (
     "speech_beats 仅用于同步真实旁白，片段须完整拼回 narration 原文。"
     "不得为通过声音校验而丢弃字幕，或把字幕改成旁白。\n")
 
+BILINGUAL_GUIDANCE = (
+    "\n双语字幕：同一时间窗只写一项 subtitle_cues，text 用 JSON 转义 \\n 分隔中文和英文，"
+    "中文在上、英文在下。两种语言必须同时出现和消失，不要拆成两个时间窗。\n")
+
 STORYBOARD_TIMING_GUIDANCE = (
     "每镜的所有时间均从 0 重新计时，禁止填写整集累计秒数。\n"
     "例如第 4 镜时长 10 秒时，整集 36–38 秒必须写成镜内 6–8 秒；\n"
@@ -174,6 +178,10 @@ def render(name, **values):
         result += REVIEW_CONCISE_GUIDANCE
     if name in {"production/storyboard.md", "production/storyboard_speech_repair.md"}:
         result += SUBTITLE_GUIDANCE
+    if name in {"production/storyboard.md", "production/storyboard_speech_repair.md",
+                "production/storyboard_format_repair.md", "production/storyboard_visual_repair.md"}:
+        if BILINGUAL_GUIDANCE not in result:
+            result += BILINGUAL_GUIDANCE
     if name in CRAFT_TEMPLATES:
         guidance = craft_guidance()
         if guidance not in result:
@@ -244,6 +252,8 @@ def legacy_prompt_variants(prompt, schema):
     if schema.__name__ == "ShotPlan":
         add_variants(value.replace(STORYBOARD_TIMING_GUIDANCE, "") for value in variants[:])
         add_variants(value.replace(SUBTITLE_GUIDANCE, "") for value in variants[:])
+    if schema.__name__ in {"ShotPlan", "StoryboardVisualRepair"} and BILINGUAL_GUIDANCE in prompt:
+        add_variants(value.replace(BILINGUAL_GUIDANCE, "") for value in variants[:])
     if schema is NarrationRevision and "上一版具体反馈：无。" in prompt:
         legacy = re.sub(r"^当前配音实测：.*\n上一版具体反馈：.*\n", "", prompt, flags=re.MULTILINE)
         legacy = re.sub(r"(可用时长：\d+)\.0( 秒)", r"\1\2", legacy)

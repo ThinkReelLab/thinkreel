@@ -5,8 +5,8 @@
 import copy
 import math
 
-from app.domain import ShotPlan
-from app.domain.subtitle import validate_subtitle_cues
+from app.domain import Cue, ShotPlan
+from app.domain.subtitle import canonical_subtitle_cues, pair_subtitle_cues
 from app.model.providers.recovery import unique_object
 import json
 
@@ -69,7 +69,7 @@ def normalize_storyboard(value, expected, *, voiceover=False, preserve_identity=
     if len({s.id for s in result.shots}) != len(result.shots):
         raise ValueError("分镜标识不能重复")
     for shot in result.shots:
-        validate_subtitle_cues(shot)
+        shot.subtitle_cues = canonical_subtitle_cues(shot)
     return result
 
 
@@ -103,6 +103,14 @@ def protect_storyboard_content(original, result):
             if not isinstance(entries, list):
                 continue
             corrected = target.get(field) or []
+            if field == "subtitle_cues":
+                # Compare logical captions so representing a bilingual pair on
+                # two lines doesn't count as dropping one of the original cues.
+                try:
+                    entries = [cue.model_dump() for cue in pair_subtitle_cues(
+                        [Cue.model_validate(entry) for entry in entries])]
+                except ValueError:
+                    pass  # If the raw interval cannot be parsed, still protect its text.
             if len(entries) != len(corrected):
                 raise ValueError("格式纠正不能增删原有台词、字幕或声音节拍")
             for entry, revised in zip(entries, corrected, strict=True):

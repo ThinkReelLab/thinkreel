@@ -7,14 +7,15 @@
 本次输出清单以素材 asset_id 为准，人物、道具、主题、隐喻也分别返回；不能按剧本镜头数只返回场景。
 每项分开填写 subject（具体主体）、setting（地点及空间关系）、state（当前一个时刻）、
 composition（机位、主体占比、前中后景）、lighting（光源与照亮对象）、style（美术摄影语言）。
-subject_anchor 与 setting_anchor 各填写 source 和 quote，quote 是原文中的2–120字符具体主体/地点名称，
+subject_anchor 与 setting_anchor 各填写 source 和 quote，quote 是原文中的1–120字符具体主体/地点名称（单字实体名也有效），
 且必须逐字出现在对应 subject/setting 字段中；不能用泛称“主体”“画面”代替具体锚点。
 优先使用提供的实体名称候选，不用年龄、脸型或整段造型描述充当名称；在画面字段原样保留短名称。
 素材 name 可能带有时间或叙事标签，只引用其中实际地点名称，例如去掉“·同一时刻”等后缀；
 人物和道具可引用同项目其他素材的原文，source=asset；所有引文须能在提供的 sources 对应项中逐字找到。
-must_keep 只列不能丢失的身份、服装、道具与空间特征；不要把整段 invariants 机械复制进去，
+must_keep 只列换一个机位后仍然成立的身份、服装、道具与实际空间特征；不要把整段 invariants 机械复制进去，
 不把未来动作或结局作为固定特征。主体、场所、状态及 must_keep 合计尽量不超过 {limit} 字符的一半。
-原文明确要求的主体占比、尺度参照、空间关系、配色与光源也须写入 must_keep，不能只放在可选修饰字段。
+景别、相机角度、主体在画面中的位置与占比、前中后景、虚化只写进 composition。将物体之间的实际位置关系、
+实物尺度、固定配色与实际光源写入 setting、lighting 或 must_keep，换机位不能改变它们。
 每项 evidence 用 source=asset/project/script 标明依据，quote 逐字引用对应素材或原文的4–200个字符，
 不能编造引文。计划与所引内容不得冲突。evidence 只供校验，不出现在图片提示词里。
 source 按 sources 中引文的实际归属填写；素材中描述镜头动作的句子仍属于 asset。

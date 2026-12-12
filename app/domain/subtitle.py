@@ -3,6 +3,7 @@
 
 """Authored subtitle timelines, independent of speech and rendering."""
 import re
+from collections import defaultdict
 
 from app.domain.commands import Cue
 
@@ -11,12 +12,44 @@ class SpeechTimelineError(ValueError):
     """Ambiguous saved timelines must not trigger paid text retries."""
 
 
-def validate_subtitle_cues(shot):
+HAN = re.compile(r"[\u3400-\u9fff]")
+LATIN = re.compile(r"[A-Za-z]")
+
+
+def bilingual_parts(text):
+    """Read the canonical newline and the legacy inline bilingual separator."""
+    pair = re.fullmatch(r"(.*[\u3400-\u9fff].*?)(?:\n|/\s+)([^\u3400-\u9fff]+)", text, re.S)
+    if pair and LATIN.search(pair[2]):
+        return pair.groups()
+    return None
+
+
+def pair_subtitle_cues(cues):
+    """Join only a unique Chinese/English pair with exactly the same interval."""
+    groups = defaultdict(list)
+    for cue in cues:
+        groups[cue.start, cue.end].append(cue)
+    result = []
+    for (start, end), group in sorted(groups.items()):
+        if len(group) == 2 and not any(bilingual_parts(cue.text) for cue in group):
+            zh = [cue.text for cue in group if HAN.search(cue.text)]
+            en = [cue.text for cue in group if not HAN.search(cue.text) and LATIN.search(cue.text)]
+            if len(zh) == len(en) == 1 and len(zh[0]) + len(en[0]) < 2000:
+                result.append(Cue(start=start, end=end, text=zh[0] + "\n" + en[0]))
+                continue
+        result.extend(group)
+    return result
+
+
+def canonical_subtitle_cues(shot, *, cues=None):
+    """Validate a shot's authored captions without mutating the shot or measured speech."""
+    cues = pair_subtitle_cues(shot.subtitle_cues if cues is None else cues)
     previous = 0
-    for cue in shot.subtitle_cues:
+    for cue in cues:
         if not cue.text.strip() or not 0 <= previous <= cue.start < cue.end <= shot.duration:
             raise SpeechTimelineError(f"镜头 {shot.order} 字幕时间轴无效：字幕须非空、有序、不重叠且位于镜内")
         previous = cue.end
+    return cues
 
 
 def subtitle_segments(shot, spoken=None, texts=None):
@@ -25,7 +58,7 @@ def subtitle_segments(shot, spoken=None, texts=None):
     authored = [
         Cue(start=cue.start, end=cue.end,
             text=texts.get(f"{shot.id}:caption:{index}", cue.text))
-        for index, cue in enumerate(shot.subtitle_cues)
+        for index, cue in enumerate(canonical_subtitle_cues(shot))
     ]
     if spoken is None:
         return authored
@@ -41,8 +74,8 @@ def merge_subtitle_cues(cues):
 
     def languages(text):
         # Translation returns one newline only at the language boundary.
-        match = re.fullmatch(r"(.+[\u3400-\u9fff].*?)\s*(?:\n|/\s+)([^\u3400-\u9fff]+)", text, re.S)
-        return (match[1].strip(), match[2].strip()) if match else (text.strip(), "")
+        pair = bilingual_parts(text)
+        return tuple(part.strip() for part in pair) if pair else (text.strip(), "")
 
     def combine(first, second):
         def merge(a, b):
@@ -116,6 +149,4 @@ def confirmed_subtitle_cues(script, shot):
     # Local recovery changes text only at an already authored, exact window.
     if [(c.start, c.end) for c in cues] != [(c.start, c.end) for c in shot.subtitle_cues]:
         return None
-    candidate = shot.model_copy(deep=True, update={"subtitle_cues": cues})
-    validate_subtitle_cues(candidate)
-    return cues
+    return canonical_subtitle_cues(shot, cues=cues)

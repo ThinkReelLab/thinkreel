@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { jobStage, stageProgress, latestStep, formatDuration } from "../src/productionProgress.js";
+import { failureSummary, referencePlanProblems } from "../src/productionJobs.js";
 
 const project = () => ({
   brief: { episodes: 2, episode_seconds: 10, shot_seconds: 5, variants_per_asset: 2 },
@@ -21,6 +22,21 @@ const project = () => ({
     ], output: {} },
     { script: { number: 2 }, shots: [], output: {} },
   ],
+});
+
+test("reference plan failure identifies the affected asset and action on the matching task only", () => {
+  const issue = { job_id: "failed-plan", reasons: ["evidence", "provider response that must not be displayed"] };
+  const value = { assets: [{ id: "rhino", name: "犀牛", preparation: { reference_plan_issue: issue } }] };
+  const job = { id: "failed-plan", status: "failed",
+    error: "参考素材画面计划需处理；已通过的素材可先生成。请查看待处理素材。" };
+  const [problem] = referencePlanProblems(value, job);
+  assert.equal(problem.asset.id, "rhino");
+  assert.equal(problem.reasons.length, 1);
+  assert.match(problem.reasons[0], /无法在原剧本或素材中核对.*导入已有参考图/);
+  assert.match(failureSummary(job, value), /「犀牛」.*已通过的素材可继续生成/);
+  assert.deepEqual(referencePlanProblems(value, { ...job, id: "other" }), []);
+  assert.deepEqual(referencePlanProblems(value, { ...job, status: "running" }), []);
+  assert.match(failureSummary({ ...job, error: "模型账户余额不足" }, value), /余额不足/);
 });
 
 test("automatic task resolves real substage and accepts historical checkpoints", () => {

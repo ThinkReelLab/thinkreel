@@ -17,7 +17,13 @@ from app.domain.entities import ScriptOptions
 from app.domain.errors import Pending, TextSubmissionUnconfirmed
 from app.model.call_logging import diagnostic_context
 from app.model.text_tasks import text_task
-from app.server.service.reference_prompt_service import contaminated_reference, fresh_record, variant_labels
+from app.server.service.reference_prompt_service import (
+    ReferencePlanBlocked, contaminated_reference, fresh_record, variant_image_prompt, variant_labels,
+    variant_uses_image,
+)
+from app.server.service.storyboard_recovery_service import (
+    STORYBOARD_REPLAY_CHANGED, storyboard_replay_pending, storyboard_request,
+)
 
 
 class StageOperations:
@@ -63,14 +69,16 @@ class StageOperations:
             if affected:
                 await self.image_stage(project, {
                     **job, "payload": {**job.get("payload", {}), "asset_ids": affected}}, Stage.REFERENCES)
-        await self.prepare_reference_prompts(project, job, assets, variants=stage == Stage.VARIANTS)
+        blocked_plans = await self.prepare_reference_prompts(project, job, assets, variants=stage == Stage.VARIANTS)
         _, image_spec = self.settings.choose("image", project.brief)
         work = []
         for asset in assets:
-            base, contract = self.reference_image_prompt(asset, image_spec.max_prompt_chars)
+            if asset.id in blocked_plans:
+                continue
             # #region debug-point A:reference-prompt
             import os
-            if os.getenv("THINKREEL_DEBUG_REFERENCE"):
+            if stage == Stage.REFERENCES and os.getenv("THINKREEL_DEBUG_REFERENCE"):
+                base, _ = self.reference_image_prompt(asset, image_spec.max_prompt_chars)
                 try:
                     import json
                     import urllib.request
@@ -79,6 +87,7 @@ class StageOperations:
                     pass
             # #endregion
             if stage == Stage.REFERENCES:
+                base, contract = self.reference_image_prompt(asset, image_spec.max_prompt_chars)
                 if contract and fresh_record(asset.reference):
                     asset.reference["reference_contract"] = contract
                 work.append((asset, asset.reference, base, "reference:" + asset.id,
@@ -88,11 +97,11 @@ class StageOperations:
                     asset.variants.append({})
                 for index, variant in enumerate(asset.variants):
                     labels = variant_labels(asset.kind, project.brief.content_language == "en")
-                    label = labels[index % 4]
-                    variant["label"] = label
-                    prompt, contract = self.reference_image_prompt(asset, image_spec.max_prompt_chars, label)
-                    if contract and fresh_record(variant):
-                        variant["reference_contract"] = contract
+                    if fresh_record(variant):
+                        variant["label"] = labels[index]
+                        prompt, variant["reference_contract"] = variant_image_prompt(asset, index, image_spec)
+                    else:
+                        prompt = variant.get("prompt") or ""
                     work.append((asset, variant, prompt,
                                  f"variant:{asset.id}:{index}", f"{asset.name} 变体 {index + 1}"))
         review_work = [(asset, record) for asset, record, *_ in work if record.get("status") != "ready"]
@@ -113,7 +122,11 @@ class StageOperations:
                         _, spec = self.settings.choose("image", project.brief)
                         # MiniMax 仅支持人物参考；Seedream 可传场景/主题参考。
                         # MiniMax supports character references only; Seedream accepts scene/theme references.
-                        if spec.provider == "seedream" or spec.provider == "minimax-image" and asset.kind == "character":
+                        modern = record.get("reference_contract", {}).get("variant_framing")
+                        use_master = (variant_uses_image(asset.kind, spec) if modern else
+                                      spec.provider == "seedream" or
+                                      spec.provider == "minimax-image" and asset.kind == "character")
+                        if use_master:
                             url = await run_io(self.media.remote_url, asset.reference)
                             references = [url] if url else None
                     async with state_lock:
@@ -149,6 +162,8 @@ class StageOperations:
         # Review sequentially after all parallel image writes finish.
         for asset, record in review_work:
             await self.review_reference_media(project, asset, record)
+        if blocked_plans:
+            raise ReferencePlanBlocked()
 
     async def execute(self, job):
         project = await run_io(self.project, job["project_id"])
@@ -158,7 +173,27 @@ class StageOperations:
         if project.mode != self.settings.mode:
             raise ValueError("项目创建模式与当前运行模式不同；请复制新项目，避免混用测试素材和真实作品")
         stage = Stage(job["stage"])
+        if stage == Stage.VARIANTS and job.get("payload", {}).get("variant_index") is not None:
+            await self.execute_variant_rebuild(project, job)
+            return
         numbers = job["episode_numbers"]
+        if stage == Stage.STORYBOARD and not job.get("_storyboard_context"):
+            recovery = job.get("payload", {}).get("storyboard_recovery")
+            if not recovery:
+                await run_io(self.require_storyboard_text_recovery, project, numbers)
+            for number in numbers:
+                scope = {"episode_number": number, "job_id": job["id"],
+                    "context_at": recovery["context_at"] if recovery else job["created_at"],
+                    "recovery": recovery}
+                if storyboard_replay_pending(project, scope) and (number != recovery["episode_number"] or
+                        len(self.episode(project, number).shots) + 1 != recovery["start"]):
+                    raise TextSubmissionUnconfirmed(STORYBOARD_REPLAY_CHANGED)
+                token = storyboard_request.set(scope)
+                try:
+                    await self.execute({**job, "_storyboard_context": True, "episode_numbers": [number]})
+                finally:
+                    storyboard_request.reset(token)
+            return
         if stage == Stage.VIDEO and job.get("payload", {}).get("video_operation") == "optimize_reference":
             await self.execute_reference_optimization(project, job)
             return
@@ -238,8 +273,9 @@ class StageOperations:
         self.validate_stage(project, stage, numbers)
         await run_io(self.checkpoint, job, "开始 " + stage.value, stage.value)
         notes = (await run_io(self.creative_notes, project.id,
-                             job.get("payload", {}).get("script_context_at", job["created_at"])
-                             if stage == Stage.SCRIPT else None)
+                             (job.get("payload", {}).get("script_context_at", job["created_at"])
+                              if stage == Stage.SCRIPT else storyboard_request.get()["context_at"]
+                              if stage == Stage.STORYBOARD else None))
                  if stage in {Stage.SCRIPT, Stage.DISCOVER, Stage.STORYBOARD} else [])
         if stage == Stage.SCRIPT:
             option = next((c for c in project.script_options if c.id == project.script_choice), None)
@@ -473,6 +509,7 @@ class StageOperations:
                 constraints = self.settings.storyboard_video_constraints(project.brief)
                 while len(episode.shots) < count:
                     start = len(episode.shots) + 1
+                    storyboard_request.get().update(start=start, end=None)
                     characters = [a for a in project.assets if a.kind == "character"]
                     mock_assets = characters[:constraints["max_characters_per_shot"]] + [
                         a for a in project.assets if a.kind != "character"]
@@ -488,6 +525,7 @@ class StageOperations:
                             for i in range(start, start + batch_size)]}
                     result, prompt, batch_size = await self.storyboard_text(
                         project, episode, job, start, count - start + 1, notes, constraints, mock_factory)
+                    storyboard_request.get()["end"] = start + batch_size - 1
                     await run_io(self.checkpoint, job, f"第 {number} 集分镜 {start}–{start + batch_size - 1}")
                     result = await self.ensure_storyboard_plan(
                         project, episode, job, result, prompt, start, batch_size)
@@ -496,6 +534,8 @@ class StageOperations:
                     result = await self.ensure_storyboard_capabilities(project, episode, job, result, prompt)
                     result = await self.ensure_storyboard_speech(project, episode, job, result, prompt)
                     async def publish_draft(draft, round_number, target_episode=episode):
+                        if storyboard_replay_pending(project, storyboard_request.get()):
+                            return
                         # 草稿单独存档，不计入完成数量、不参与确认或视频生成。
                         # Archive drafts separately; exclude them from completion counts, confirmation and video
                         # generation.
@@ -525,6 +565,8 @@ class StageOperations:
                         raise ValueError("新分镜与已有镜头 id 重复")
                     result = await self.ensure_storyboard_capabilities(project, episode, job, result, prompt)
                     result = await self.ensure_storyboard_speech(project, episode, job, result, prompt)
+                    if storyboard_replay_pending(project, storyboard_request.get()):
+                        raise TextSubmissionUnconfirmed(STORYBOARD_REPLAY_CHANGED)
                     for shot in result.shots:
                         shot.video_prompt, shot.request, shot.remote, shot.clip, shot.voice = "", {}, {}, {}, {}
                         shot.reference_overrides = {}

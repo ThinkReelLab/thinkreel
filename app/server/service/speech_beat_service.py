@@ -12,7 +12,7 @@ import math
 from app.domain.entities import SpeechBeat
 from app.domain.commands import Cue
 from app.domain.narration import estimate_narration
-from app.domain.subtitle import SpeechTimelineError, validate_subtitle_cues
+from app.domain.subtitle import SpeechTimelineError, canonical_subtitle_cues
 
 
 def beat_window(shot):
@@ -58,13 +58,11 @@ def ensure_speech_beats(shot):
         # speech-beat field. Move them losslessly, never drop or voice the text.
         if shot.speech_plan in (None, []) and not (shot.voice or shot.remote or shot.clip):
             if shot.speech_beats:
-                captions = [Cue(text=b.text, start=b.start, end=b.end) for b in shot.speech_beats]
-                if shot.subtitle_cues and shot.subtitle_cues != captions:
+                captions = canonical_subtitle_cues(
+                    shot, cues=[Cue(text=b.text, start=b.start, end=b.end) for b in shot.speech_beats])
+                if shot.subtitle_cues and canonical_subtitle_cues(shot) != captions:
                     raise SpeechTimelineError(f"镜头 {shot.order} 存在两份不同的静默字幕时间轴，需确认字幕原稿")
-                candidate = shot.model_copy(deep=True)
-                candidate.subtitle_cues = captions
-                validate_subtitle_cues(candidate)
-                shot.subtitle_cues = candidate.subtitle_cues
+                shot.subtitle_cues = captions
             shot.speech_beats = []
         return
     if shot.speech_beats:

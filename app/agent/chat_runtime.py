@@ -52,6 +52,7 @@ from app.server.service.session_project_service import SessionProjectService
 from app.utils.time import now
 from app.utils.web_search import TavilyWebSearch
 from app.utils.chat_messages import current_chat_event
+from app.agent.project_scope import project_scope
 
 __all__ = ["ChatRuntime", "ChatRequest", "SessionCreate", "ChatAction"]
 
@@ -131,6 +132,8 @@ class ChatRuntime:
         projects = await self.session_projects.list(session_id)
         session = await self.sessions.get_session(session_id)
         project = self.service.project(session["project_id"]) if session["project_id"] else None
+        if project:
+            session = {**session, **self.session_projects.project_options(project)}
         return public_payload({"session": session, "projects": projects,
                 "project": project.model_dump(exclude={"script_alternates"}) if project else None,
                 "production_estimate": production_estimate(project, self.service.settings) if project else None,
@@ -138,7 +141,7 @@ class ChatRuntime:
                 "storyboard_checks": {str(e.script.number): self.service.storyboard_readiness(project, e)
                                       for e in project.episodes if e.shots and not e.storyboard_approved}
                                      if project else {},
-                "jobs": self.service.jobs(project.id) if project else [],
+                "jobs": self.service.storyboard_job_history(project, self.service.jobs(project.id)) if project else [],
                 "next": self.service.next_action(project) if project else None})
 
     async def switch_project(self, session_id, project_id):
@@ -188,8 +191,7 @@ class ChatRuntime:
                             raise Conflict("该对话正在响应，请等待回答完成后再切换模型")
                         revision = session["revision"]
                         session.update(model_code=model, model_overrides=selected,
-                                       resolution=project.brief.resolution, voice_id=project.brief.voice_id,
-                                       delivery=project.brief.delivery.model_dump(),
+                                       **self.session_projects.project_options(project),
                                        revision=revision + 1, updated_at=now())
                         # Project and conversation accept the selection together or roll back together.
                         await asyncio.to_thread(self.service.save, project,
@@ -197,7 +199,7 @@ class ChatRuntime:
                         return session
                 return await self.sessions.update_session(session_id, require_idle=True,
                     model_code=model, model_overrides=selected,
-                    **({**options, "resolution": project.brief.resolution, "voice_id": project.brief.voice_id}
+                    **({**options, **self.session_projects.project_options(project)}
                        if session.get("project_id") else options))
 
     async def delete_session(self, session_id):
@@ -248,6 +250,10 @@ class ChatRuntime:
                 excluded |= {"video_model_id", "video_resolution"}
             if body.video_ambient_audio is None:
                 excluded.add("video_ambient_audio")
+            if body.variant_index is None:
+                excluded.add("variant_index")
+            if body.candidate_job_id is None:
+                excluded.add("candidate_job_id")
             payload = body.model_dump(exclude=excluded)
             turn, fresh = await self.sessions.begin_turn(session_id, body.request_id, payload)
             if not fresh:
@@ -266,8 +272,9 @@ class ChatRuntime:
                     selected = {**project.brief.model_overrides, **session.get("model_overrides", {})}
                     if self.service.apply_model_selection(project, selected):
                         revision = session["revision"]
-                        session.update(model_overrides=selected, resolution=project.brief.resolution,
-                                       voice_id=project.brief.voice_id, revision=revision + 1, updated_at=now())
+                        session.update(model_overrides=selected,
+                                       **self.session_projects.project_options(project),
+                                       revision=revision + 1, updated_at=now())
                         await asyncio.to_thread(self.service.save, project,
                                                 [("sessions", session, revision)])
                 event = {"type": "PRODUCTION_ACTION", "action": body.action, "target_id": body.target_id,
@@ -331,6 +338,20 @@ class ChatRuntime:
                     event["asset_ids"] = body.asset_ids
                     event["confirmed_count"] = count
                     text = f"已批量确认 {count} 项参考素材"
+                elif body.action == "variant_rebuild":
+                    if not body.allow_paid_retry:
+                        raise ValueError("请确认生成候选图可能产生模型费用")
+                    result = self.service.submit(id, Submit(stage=Stage.VARIANTS,
+                        asset_ids=[body.target_id], variant_index=body.variant_index), f"chat:{body.request_id}")
+                    event["job_id"] = result["id"]
+                    text = "已提交单张变体重做，确认候选前继续保留原图"
+                elif body.action == "variant_apply":
+                    self.service.apply_variant(id, body.target_id, body.variant_index, body.candidate_job_id)
+                    text = "已采用新版变体，原图可在该变体下查看"
+                elif body.action == "variant_resume":
+                    result = self.service.resume_variant(id, body.target_id, body.variant_index, body.candidate_job_id)
+                    event["job_id"] = result["id"]
+                    text = "已继续本张变体的原任务，确认候选前继续保留原图"
                 elif body.action == "asset":
                     asset = self.service.asset(project, body.target_id)
                     decision = Decision(approved=body.approved, feedback=body.feedback,
@@ -412,7 +433,10 @@ class ChatRuntime:
 
     async def _prepare(self, session_id, request):
         await self.sessions.get_session(session_id)
-        payload = request.model_dump(exclude={"from_index", "message_id"})
+        excluded = {"from_index", "message_id"}
+        if request.project_target == "auto":
+            excluded.add("project_target")
+        payload = request.model_dump(exclude=excluded)
         task_id = f"{session_id}:{request.request_id}"
         try:
             existing = await self.repository.get("chat_turns", task_id)
@@ -467,6 +491,7 @@ class ChatRuntime:
 
     async def run(self, session_id, request, turn, lock):
         raw_msgs, final_parts = [], []
+        scope_token = project_scope.set({"target": request.project_target})
         streamed = set()
         message_id = self.sessions.turn_message_id(turn)
         async def emit(cls, **kwargs):
@@ -484,14 +509,18 @@ class ChatRuntime:
                           if getattr(request, key) is not None}
             generation = {key: (value or None) if key in {"image_size", "voice_id"} else value
                           for key, value in generation.items()}
+            project_scope.set({"target": request.project_target,
+                               "initial_project_id": session["project_id"], "generation": generation})
             # 在保存任何选项之前校验全部变更，避免拒绝请求留下部分状态。
             # Validate all changes before saving options to avoid leaving partial state after a rejected
             # request.
             if session["project_id"]:
                 project = await asyncio.to_thread(self.service.project, session["project_id"])
-                if self.service.apply_model_selection(project, overrides, generation):
-                    await asyncio.to_thread(self.service.save, project)
-                generation.update(resolution=project.brief.resolution, voice_id=project.brief.voice_id)
+                # Chat fields from old clients are echoes, not authorization to edit a project.
+                # Intentional settings changes use the preferences API or update_project tool.
+                generation = self.session_projects.project_options(project)
+                if request.project_target == "new":
+                    generation = {}
             else:
                 from app.domain import Brief
                 options = {key: session[key] for key in (
@@ -519,6 +548,8 @@ class ChatRuntime:
             await SessionUtils.fill_memories(memory_state, self.memories)
             context = dict(project_id=session["project_id"], skill=request.skill, attachments=attachments,
                            language=request.language,
+                           project_target=request.project_target,
+                           current_project=project.brief.model_dump(exclude={"source"}) if session["project_id"] else None,
                            memories=memory_state.get("retrieved_memories", []))
             messages = [
                 SystemMessage(content="Respond in English." if request.language == "en" else "请使用简体中文回答。"),
@@ -570,7 +601,7 @@ class ChatRuntime:
                          toolCallStatus="Error" if tool_failed else "Success")
                     main_tool = main or (namespace.startswith("tools:") and "|" not in namespace)
                     if main_tool and not tool_failed and event["name"] in {
-                            "create_project", "submit_production", "cancel_production", "revise_script",
+                            "create_project", "update_project", "submit_production", "cancel_production", "revise_script",
                             "confirm_production", "update_narration", "update_episode_narration",
                             "configure_narration_voice", "switch_session_project", "recheck_native_dialogue",
                             "postprocess_media", "save_production_note"}:
@@ -642,4 +673,5 @@ class ChatRuntime:
             try:
                 await self.streams.finish(turn, status)
             finally:
+                project_scope.reset(scope_token)
                 lock.release()

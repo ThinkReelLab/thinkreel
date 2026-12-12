@@ -20,7 +20,7 @@ import QualityRecovery from "./QualityRecovery";
 import ReferenceProgress from "./ReferenceProgress";
 import { imageProgress, referenceRevisionProgress } from "../imageProgress";
 import { isActiveJob } from "../productionProgress";
-import { orderedJobs } from "../productionJobs";
+import { failureSummary, orderedJobs } from "../productionJobs";
 import { productionShots } from "../productionShots";
 import { scriptPreview } from "../scriptPreview";
 import { imageRecovery } from "../imageRecovery";
@@ -71,6 +71,18 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
         || item.state === "pending" && !item.generationBlock && item.shot.preflight?.status !== "blocked"));
   const plannedShots = project.brief.episode_seconds / project.brief.shot_seconds;
   const preview = (artifact, kind) => <MediaPreview artifact={artifact} kind={kind} api={api} onError={onError} />;
+  const openRevision = (type, target) => {
+    const asset = type === "asset" ? assets.find(value => value.id === target) : null;
+    const episode = type === "storyboard" ? episodes.find(value => String(value.script.number) === target) : null;
+    const key = `${type}:${target}`;
+    setRevision({
+      type, target, key, name: asset?.name || t("第 {0} 集 · {1}", [target, episode?.script.title || "分镜"]),
+      description: asset?.description || episode?.script.synopsis,
+      reference: asset?.reference, invariants: asset?.invariants, visualPrompt: asset?.visual_prompt,
+      recovery: asset ? imageRecovery(asset) : null,
+    });
+    setRevisionDrafts(values => ({ ...values, [key]: values[key] ?? asset?.feedback ?? "" }));
+  };
   const confirm = (type, target, ready = true, confirmed = false) => <div className="actions">
     {ready && !confirmed &&
     <button className="primary" disabled={busy || active} onClick={() => action(type, target)}>
@@ -79,18 +91,7 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
           ? t("确认并自动修复分镜") : t("确认{0}", [t(type === "asset" ? "参考素材" : "本集分镜")])}</button>}
     <button disabled={busy || active || (type === "asset" && productionStarted)}
       title={type === "asset" && productionStarted ? t("音视频制作已开始，调整素材请创建新项目版本") : undefined}
-      onClick={() => {
-      const asset = type === "asset" ? assets.find(value => value.id === target) : null;
-      const episode = type === "storyboard" ? episodes.find(value => String(value.script.number) === target) : null;
-      const key = `${type}:${target}`;
-      setRevision({
-        type, target, key, name: asset?.name || t("第 {0} 集 · {1}", [target, episode?.script.title || "分镜"]),
-        description: asset?.description || episode?.script.synopsis,
-        reference: asset?.reference, invariants: asset?.invariants, visualPrompt: asset?.visual_prompt,
-        recovery: asset ? imageRecovery(asset) : null,
-      });
-      setRevisionDrafts(values => ({ ...values, [key]: values[key] ?? asset?.feedback ?? "" }));
-    }}>{ready ? t("提出修改") : t("修改或导入参考素材")}</button>
+      onClick={() => openRevision(type, target)}>{ready ? t("提出修改") : t("修改或导入参考素材")}</button>
   </div>;
   return <section className="resultbox">
     {voiceEditor && <VoiceDialog project={project} {...voiceEditor} api={api} disabled={busy || active}
@@ -281,11 +282,69 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
         <p>{asset.description}</p>
         <details><summary>{t("视觉锚点与变体 ·")}{asset.variants.length}</summary>
           <p>{asset.invariants}</p><p>{asset.visual_prompt}</p>
-          {variants.map((variant, i) => <div key={i}>{preview(variant, "image")}
-            <ReferenceProgress record={variant} jobs={jobs} stage="variants" next={snapshot.next}
-              compact label={variant.label || t("变体 {0}", [i + 1])} />
-            {variant.visual_review && <p className="muted">{t(variant.visual_review.reason)}</p>}
-          </div>)}
+          {variants.map((variant, i) => {
+            const draft = asset.preparation?.variant_candidates?.[i];
+            const candidate = draft?.image;
+            const latest = jobs.findLast(job =>
+              job.payload?.variant_index === i && job.payload.asset_ids?.[0] === asset.id);
+            const protectedVariant = episodes.some(episode => (episode.shots || []).some(shot =>
+              shot.asset_variants?.[asset.id] === i &&
+              [shot.remote, shot.clip].some(value => Object.keys(value || {}).length)));
+            const working = latest && isActiveJob(latest);
+            const unfinished = ["submitting", "generated", "adapting", "repairing"].includes(candidate?.status);
+            const canResume = ["generated", "adapting", "repairing"].includes(candidate?.status)
+              && ["failed", "cancelled"].includes(jobs.find(job => job.id === draft?.job_id)?.status);
+            const duplicate = candidate?.sha256 &&
+              [asset.reference?.sha256, variant.sha256].includes(candidate.sha256);
+            const ready = candidate?.status === "ready";
+            return <div key={i} className="variant-entry">
+              <ReferenceProgress record={variant} jobs={jobs} stage="variants" next={snapshot.next}
+                compact label={variant.label || t("变体 {0}", [i + 1])} />
+              <div className={`variant-compare${ready ? " has-candidate" : ""}`}>
+                <div>{ready && <b>{t("当前变体")}</b>}{preview(variant, "image")}</div>
+                {ready && <div><b>{t("候选变体")}</b>{preview(candidate, "image")}</div>}
+              </div>
+              {variant.visual_review && <p className="muted">{t(variant.visual_review.reason)}</p>}
+              {ready && candidate.visual_review?.status === "review" && <p className="revision-error">
+                {(candidate.visual_review.checks || []).filter(check => check.status === "issue")
+                  .map(check => check.evidence).join(" · ")}
+              </p>}
+              {variant.previous_image?.file && <details><summary>{t("查看替换前的原图")}</summary>
+                {preview(variant.previous_image, "image")}
+              </details>}
+              {variant.status === "ready" && <>
+                {working && <p role="status">{t("正在重做这一张，原图仍可使用。")}</p>}
+                {!working && latest?.status === "failed" && <p className="revision-error" role="status">
+                  {failureSummary(latest, project)}
+                </p>}
+                {!working && candidate?.status === "submitting" && <p className="muted">
+                  {t("供应商未返回可确认的结果。系统不会自动再提交，原图仍可使用。")}
+                </p>}
+                {protectedVariant ? <p className="muted">{t("此图已用于视频镜头，请在项目新版本中重做。")}</p>
+                  : <details open={ready || working || undefined} className="variant-rebuild">
+                    <summary>{t("重做此变体")}</summary>
+                    <p className="muted">{t("按这个变体的取景重新生成。确认前保留原图，主参考图和其他变体照常使用。")}</p>
+                    {ready && <p className="muted">{duplicate
+                      ? t("候选图与已有图片完全相同，请重新生成。")
+                      : t("请对照景别、角度和主体特征，满意后再采用。")}</p>}
+                    <div className="actions">
+                      {ready && <button className="primary" disabled={busy || active || !!duplicate}
+                        onClick={() => action("variant_apply", asset.id, true, "", [], {
+                          VariantIndex: i, CandidateJobId: draft.job_id,
+                        })}>{t("采用候选图")}</button>}
+                      {canResume ? <button disabled={busy || active}
+                        onClick={() => action("variant_resume", asset.id, true, "", [], {
+                          VariantIndex: i, CandidateJobId: draft.job_id,
+                        })}>{t(candidate.status === "generated" ? "继续保存候选图" : "继续上次变体任务")}</button>
+                      : <button disabled={busy || active || unfinished}
+                        onClick={() => action("variant_rebuild", asset.id, true, "", [], {
+                          VariantIndex: i, AllowPaidRetry: true,
+                        })}>{t("生成候选图（可能计费）")}</button>}
+                    </div>
+                  </details>}
+              </>}
+            </div>;
+          })}
         </details>
         {asset.approved ? <>
           <p className="approved">{t("✓ 已确认")}</p>
@@ -390,11 +449,18 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
     {remake && <VideoRemakeDialog item={remake} project={project} models={models}
       session={snapshot.session} action={action} busy={busy} close={() => setRemake(null)} />}
     <ProductionActivity activity={snapshot.activity} project={project} />
-    <ProductionJobHistory jobs={jobs} project={project} api={api} onError={onError} onRecover={onRecover} />
-    {!active && textRecoveries.map(value => <div className="review-bar" key={value.input_key}>
+    <ProductionJobHistory jobs={jobs} project={project} api={api} onError={onError} onRecover={onRecover}
+      textRecoveries={active ? [] : textRecoveries}
+      onEditReference={!busy && !active && !productionStarted ? id => openRevision("asset", id) : undefined} />
+    {!active && textRecoveries.map(value => <div className="review-bar" key={value.input_key}
+      id={`text-recovery-${value.input_key}`}>
       <div>
-        <b>{t(value.operation === "script" ? "第 {0} 集 · 剧本审稿恢复" : "第 {0} 集 · 文本制作恢复", [value.episode_number])}</b>
-        <p>{value.content_changed
+        <b>{t(value.operation === "storyboard" ? "第 {0} 集 · 分镜恢复"
+          : value.operation === "script" ? "第 {0} 集 · 剧本审稿恢复" : "第 {0} 集 · 文本制作恢复", [value.episode_number])}</b>
+        <p>{value.operation === "storyboard"
+          ? value.end ? t("镜头 {0}–{1} 的分镜文本请求中断。已保存的分镜和草稿会保留。", [value.start, value.end])
+            : t("从镜头 {0} 开始的分镜文本请求中断。已保存的分镜和草稿会保留。", [value.start])
+          : value.content_changed
           ? t("原分镜已改变，已保存的旧补丁不能直接应用。重新修订可能再次计费，原结果仍会保留。")
           : value.operation === "script" && value.requires_paid_retry
           ? t("审稿请求未返回完整结果，最后有效修订已保存。重试将从该修订继续验收，原请求可能已经计费。")
@@ -410,14 +476,16 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
       <button className="continue" disabled={busy || (value.requires_paid_retry && !textRetryConsent[value.input_key])}
         onClick={() => action("text_recovery", value.input_key, true, "", [value.episode_number],
           { AllowPaidRetry: !!textRetryConsent[value.input_key] })}>
-        {t(value.operation === "script" && value.requires_paid_retry ? "恢复本集审稿并继续制作"
+        {t(value.operation === "storyboard" ? "恢复本集分镜"
+          : value.operation === "script" && value.requires_paid_retry ? "恢复本集审稿并继续制作"
           : value.requires_paid_retry ? "重试本集文本并继续制作" : "复用文本并继续制作")}
       </button>
     </div>)}
     {!active && snapshot.next && <p className="muted">{blocked
       ? t("下一步：先处理失败或待核实的镜头，再继续制作；已完成片段保留。")
       : reviewReferences ? t("下一步：请确认剩余 {0} 项参考素材，确认后可继续制作。", [pendingAssets.length])
-      : t("下一步：{0}", [t(snapshot.next[1])])}</p>}
+      : selectedTextBlocked ? t("下一步：先恢复所选集的文本请求。")
+        : t("下一步：{0}", [t(snapshot.next[1])])}</p>}
     {reviewReferences && <div className="next-review" role="region" aria-label={t("待确认参考素材")}>
       <p>{t("待确认：{0}", [pendingAssets.map(asset => asset.name).join("、")])}</p>
       <div className="actions">
@@ -452,7 +520,7 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
       {independentVideoWork && <button disabled={busy || selectedTextBlocked} onClick={() =>
         action("continue", "", true, "", episodes.map(e => e.script.number).filter(n => !excluded.includes(n)))}>
         {t("继续其他镜头（失败镜头保留）")}</button>}
-      {!blocked && !reviewReferences && !scripts.options && <p className="muted">
+      {!blocked && !reviewReferences && !scripts.options && !selectedTextBlocked && <p className="muted">
         {t("参考图被拒时，系统会优先复用已通过的替代图；必要时生成新图，可能产生模型费用。")}
       </p>}
     </>}

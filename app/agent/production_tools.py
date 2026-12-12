@@ -14,6 +14,7 @@ from app.domain import Brief, Decision, DialogueReview, NarrationUpdate, Episode
 from app.agent.postproduction_intent import is_audio_edit
 from app.server.service.async_io import run_io
 from app.server.service.brief_service import resolve_brief
+from app.agent.project_scope import project_scope
 
 
 def production_tools(runtime, session_id):
@@ -22,6 +23,9 @@ def production_tools(runtime, session_id):
 
     async def project_id():
         id = (await sessions.get_session(session_id))["project_id"]
+        scope = project_scope.get() or {}
+        if scope.get("target") == "new" and id == scope.get("initial_project_id"):
+            raise ValueError("本轮选择另做新项目，请先明确新题材并创建项目；不能修改原项目")
         if not id:
             raise ValueError("请先创建制作项目")
         return id
@@ -36,6 +40,9 @@ def production_tools(runtime, session_id):
         """切回当前会话已有项目继续修改制作。先列项目选择准确 ID；不新建，不重做素材。
         切换只改变当前工作项目，后台已提交任务继续执行；修改工具作用于切换后的项目。
         """
+        scope = project_scope.get() or {}
+        if scope.get("target") == "new":
+            return {"status": "target_mismatch", "notice": "本轮选择另做新项目，不能切回旧项目修改。"}
         async with project_lock:
             await runtime.session_projects.switch(session_id, project_id)
         return await runtime.snapshot(session_id)
@@ -65,12 +72,38 @@ def production_tools(runtime, session_id):
         return await runtime.web_search.search(query, max_results, topic, region, timelimit)
 
     @tool
+    async def update_project(title: str | None = None, source: str | None = None,
+                             requirements: str | None = None, style: str | None = None,
+                             episodes: int | None = None, episode_seconds: int | None = None,
+                             shot_seconds: int | None = None, ratio: str | None = None,
+                             image_size: str | None = None, native_audio: bool | None = None,
+                             voiceover: bool | None = None, content_language: str | None = None):
+        """修改当前项目标题或制作要求，仅传用户明确要求修改的字段，保留其余要求。
+        标题原地更新；未生成内容时制作要求原地更新；已有剧本或素材时结构调整自动保留原版、
+        创建同题材调整版并切换。不会提交生成任务。先讨论/评估方案时不要调用。
+        已有视频只改旁白、音色、字幕请用对应后期工具，不用本工具改声音方案。
+        """
+        changes = {key: value for key, value in {
+            "title": title, "source": source, "requirements": requirements, "style": style,
+            "episodes": episodes, "episode_seconds": episode_seconds, "shot_seconds": shot_seconds,
+            "ratio": ratio, "image_size": image_size, "native_audio": native_audio,
+            "voiceover": voiceover, "content_language": content_language}.items() if value is not None}
+        async with project_lock:
+            id = await project_id()
+            updated, result = await run_io(service.update_project, id, changes)
+            await sessions.update_session(session_id, project_id=updated.id,
+                                          **runtime.session_projects.project_options(updated))
+        return {**result, "project_id": updated.id, "previous_project_id": id,
+                "title": updated.brief.title, "submitted": False}
+
+    @tool
     async def create_project(title: str, source: str, requirements: str = "", episodes: int = 1,
                              episode_seconds: int = 60, budget_cny: float = 100, style: str = "写实电影",
                              ratio: str = "9:16", voiceover: bool = True, switch_project: bool = False,
                              shot_seconds: int | None = None):
         """开始制作时创建当前会话项目。用户明确选定另一题材时 switch_project=True，
         自动取消旧项目未结束的任务，再切换新项目；保留旧结果与费用。
+        本轮目标为 current 时用 update_project 修改；new 模式保留旧项目正在执行的任务。
         相同需求复用当前项目；选题讨论无需创建。budget_cny 仅兼容旧调用，
         不设置费用上限，不向用户索要预算；制作预估由系统按制作要求计算。
         用户明确每镜时长时传 shot_seconds；requirements 保留明确的镜数、时长及无旁白要求，
@@ -84,6 +117,13 @@ def production_tools(runtime, session_id):
         async with project_lock:
             session = await sessions.get_session(session_id)
             options = {key: value for key, value in session.items() if value is not None}
+            scope = project_scope.get() or {}
+            if session["project_id"] and scope.get("target") == "current":
+                return {"status": "edit_required", "project_id": session["project_id"],
+                        "notice": "本轮目标是当前项目。修改标题或制作要求用 update_project；"
+                                  "仅评估方案直接回复。另做题材需选择另做新项目。"}
+            if scope.get("target") == "new":
+                options.update(scope.get("generation", {}))
             shot_seconds = (shot_seconds if shot_seconds is not None
                             else options.get("shot_seconds", Brief.model_fields["shot_seconds"].default))
             requested_seconds = episode_seconds
@@ -96,7 +136,7 @@ def production_tools(runtime, session_id):
                 ratio=options.get("ratio", ratio), voiceover=options.get("voiceover", voiceover),
                 native_audio=options.get("native_audio", False),
                 delivery=options.get("delivery") or {},
-                voice_id=session.get("voice_id") or None, image_size=session.get("image_size") or None,
+                voice_id=options.get("voice_id") or None, image_size=options.get("image_size") or None,
                 model_overrides=session.get("model_overrides", {}),
                 resolution=options.get("resolution", Brief.model_fields["resolution"].default),
                 shot_seconds=shot_seconds))
@@ -105,7 +145,9 @@ def production_tools(runtime, session_id):
                         "errors": [{"field": ".".join(map(str, error["loc"])), "message": error["msg"]}
                                    for error in exc.errors(include_input=False, include_url=False)]}
             previous_id = session["project_id"]
-            if previous_id:
+            independent = (scope.get("target") == "new"
+                           and previous_id == scope.get("initial_project_id"))
+            if previous_id and not independent:
                 if blocked := await guard_audio_edit():
                     return blocked
                 previous = service.project(previous_id)
@@ -116,8 +158,10 @@ def production_tools(runtime, session_id):
                     return {"project_id": previous_id, "title": previous.brief.title, "status": "switch_required",
                             "notice": "当前已有另一项目；用户已选定新题材时设置 switch_project=True，系统会停止旧任务并切换新项目，无需新建会话。"}
             project = service.create(brief)
-            cancelled = await run_io(service.cancel_project_jobs, previous_id) if previous_id else []
+            cancelled = (await run_io(service.cancel_project_jobs, previous_id)
+                         if previous_id and scope.get("target") != "new" else [])
             await sessions.update_session(session_id, project_id=project.id,
+                                          **runtime.session_projects.project_options(project),
                                           **({"name": title[:120]} if previous_id else {}))
             return {"project_id": project.id, "title": title, "status": "created",
                     "switched": bool(previous_id), "previous_project_id": previous_id,
@@ -185,7 +229,8 @@ def production_tools(runtime, session_id):
                 project = service.new_script_version(id)
                 cancelled = await run_io(service.cancel_project_jobs, id)
                 previous_id, id = id, project.id
-                await sessions.update_session(session_id, project_id=id, name=project.brief.title[:120])
+                await sessions.update_session(session_id, project_id=id, name=project.brief.title[:120],
+                                              **runtime.session_projects.project_options(project))
             project = service.project(id)
             if (request.stage in {Stage.SCRIPT, Stage.AUTO} and project.script_options
                     and not project.script_choice and not project.selected_script):
@@ -412,6 +457,7 @@ def production_tools(runtime, session_id):
         if not id:
             return {"status": "not_saved", "reason": "no_project", "kind": kind,
                     "notice": "选题讨论无需制作项目，请直接给出方案；决定开始制作后创建项目，再保存完整策略。"}
+        await project_id()
         return {**service.save_note(id, kind, content), "artifact_type": "text",
                 "media_generated": False,
                 "notice": "仅保存文字方案，未生成或混入音频、音乐或视频；媒体完成情况以实际产物为准。"}
@@ -448,6 +494,6 @@ def production_tools(runtime, session_id):
         return render(f"production/{templates[kind]}.md", request=request,
                       context=json.dumps(context, ensure_ascii=False))
 
-    return [list_session_projects, switch_session_project, create_project, inspect_project, cancel_production, submit_production, recover_production_text, confirm_production, revise_script,
+    return [list_session_projects, switch_session_project, create_project, update_project, inspect_project, cancel_production, submit_production, recover_production_text, confirm_production, revise_script,
             update_narration, update_episode_narration, inspect_narration_voices, configure_narration_voice, recheck_native_dialogue, postprocess_media, remember_preference, recall_memory, save_production_note, read_production_notes,
             production_guidance, internet_search]

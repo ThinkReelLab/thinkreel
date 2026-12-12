@@ -11,6 +11,7 @@ import { userError } from "./publicErrors.js";
 export function imageProgress(record = {}, jobs = [], stage = "references", next, assetId) {
   if (record.status === "ready") return null;
   const job = jobs.filter(value => isActiveJob(value) && jobStage(value, next) === stage
+    && value.payload?.variant_index == null
     && (!assetId || !value.payload?.asset_ids?.length || value.payload.asset_ids.includes(assetId))).at(-1);
   const running = job?.status === "running";
   // 一张图片失败后，其余并发请求仍可能在收尾；不能把已失败的原请求显示成生成中。

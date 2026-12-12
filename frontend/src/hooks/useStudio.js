@@ -49,12 +49,17 @@ export default function useStudio(token, onError, onUnauthorized) {
     setSessions(values => values.map(value => value.id === id ? newest : value));
     if (currentRef.current === id) setSnapshot(value => value ? { ...value, session: newest } : value);
     if (currentRef.current === id && newest.project_id) {
-      const data = await api.json(`/api/sessions/${encodeURIComponent(id)}`);
-      if (currentRef.current === id && scope.current === sessionState)
-        setSnapshot(sessionState.snapshot(data));
+      try {
+        const data = await api.json(`/api/sessions/${encodeURIComponent(id)}`);
+        if (currentRef.current === id && scope.current === sessionState)
+          setSnapshot(sessionState.snapshot(data));
+      } catch (error) {
+        // The preference write has succeeded; a failed refresh must not block future submissions.
+        if (currentRef.current === id && scope.current === sessionState) onError(error.message);
+      }
     }
     return newest;
-  }), [api, sessionState]);
+  }), [api, sessionState, onError]);
   const saveModels = useCallback((id, choices) => modelPreferences.save(id, choices), [modelPreferences]);
   const listSessions = useCallback(async () => {
     const history = await api.json("/api/sessions/list");

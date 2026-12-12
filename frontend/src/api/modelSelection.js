@@ -30,6 +30,14 @@ export function selectModel(models, mode, kind, selection, options = {}) {
     || price(a) - price(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
 }
 
+export function modelSupportsProject(model, mode, session) {
+  if (!session?.project_id || !["image", "video"].includes(model.kind)) return true;
+  return !!selectModel([model], mode, model.kind, model.id, {
+    ratio: session.ratio, seconds: session.shot_seconds, imageSize: session.image_size,
+    audio: session.native_audio ? "native" : session.voiceover === false ? "silent" : "voiceover",
+  });
+}
+
 export function initialChoices(models, mode, session) {
   const options = session ? { ratio: session.ratio, resolution: session.resolution,
     seconds: session.shot_seconds, imageSize: session.image_size, voice: session.voice_id,

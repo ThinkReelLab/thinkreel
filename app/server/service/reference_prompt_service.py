@@ -8,7 +8,8 @@ from copy import deepcopy
 
 from pydantic import Field
 
-from app.domain.frame import Frame, FrameCapacity, compile_frame, frame_issues, normalize_frame_metadata
+from app.domain.frame import (Frame, FrameCapacity, compile_frame, compile_variant, frame_issues,
+                              normalize_frame_metadata, physical_details)
 from app.domain.errors import TextSubmissionUnconfirmed
 from app.domain.values import Schema
 from app.model.providers.text_output import TextOutputError
@@ -38,16 +39,87 @@ def contaminated_reference(project, asset):
 
 def variant_labels(kind, english=False):
     labels = {
-        "character": (["Front close-up", "Side medium shot", "Full-body wide shot", "Backlit silhouette"],
-                      ["近景正面", "中景侧面", "远景全身", "逆光轮廓"]),
-        "scene": (["Spatial wide shot", "Low-angle view", "Foreground depth", "Structural detail"],
-                  ["空间全景", "低机位仰视", "前景纵深", "结构细节"]),
-        "theme": (["Scale composition", "Material and light", "Spatial depth", "Silhouette composition"],
-                  ["尺度构图", "材质与主光", "空间纵深", "轮廓构图"]),
-        "metaphor": (["Object and surroundings", "Scale relation", "Material detail", "Light and shadow"],
-                     ["物体与环境", "尺度关系", "材质细节", "光影关系"]),
+        "character": (["Front close-up", "Side medium shot", "Full-body wide shot", "Backlit silhouette",
+                       "Elevated portrait", "Rear three-quarter", "Ground-level portrait", "Distinctive feature"],
+                      ["近景正面", "中景侧面", "远景全身", "逆光轮廓", "高位肖像", "斜后方", "贴地肖像", "识别特征"]),
+        "scene": (["Spatial wide shot", "Low-angle view", "Foreground depth", "Structural detail",
+                   "Overhead layout", "Reverse view", "Edge view", "Ground texture"],
+                  ["空间全景", "低机位仰视", "前景纵深", "结构细节", "俯视格局", "反向取景", "空间边缘", "地面纹理"]),
+        "theme": (["Scale composition", "Material and light", "Spatial depth", "Silhouette composition",
+                   "Overhead composition", "Ground perspective", "Theme in context", "Negative space"],
+                  ["尺度构图", "材质与主光", "空间纵深", "轮廓构图", "俯视构图", "贴地透视", "主题与环境", "留白构图"]),
+        "metaphor": (["Object and surroundings", "Scale relation", "Material detail", "Light and shadow",
+                      "Overhead geometry", "Low-angle outline", "Part and whole", "Isolated object"],
+                     ["物体与环境", "尺度关系", "材质细节", "光影关系", "俯视几何", "低位轮廓", "局部与整体", "独立物体"]),
     }
     return labels[kind][0 if english else 1]
+
+
+def variant_direction(kind, index, image_identity=False):
+    directions = {
+        "character": ("相机移到主体正前方并靠近，头脸成为主体，裁去大部分躯体",
+                      "相机绕至主体侧方，以中景拍摄侧面轮廓和姿态",
+                      "相机后撤到远景，完整呈现主体全身及周围环境",
+                      "相机移至主光对侧，优先表现逆光边缘和完整剪影",
+                      "相机抬到头部上方斜向俯拍，以头肩和上方可见结构为主",
+                      "相机移到斜后方，以中景表现背部形态和转折轮廓",
+                      "相机贴近主体脚下的地面仰拍，突出主体与地面的高度关系",
+                      "相机靠近最有识别度的现有身体特征，画面只保留该特征及邻近部位"),
+        "scene": ("相机后撤，以广角展示地点的完整格局及地标之间的关系",
+                  "相机降到接近地面的位置向上仰拍，用透视和遮挡凸显地标高度",
+                  "相机移到已有前景物旁，以近处遮挡与远处地标形成纵深",
+                  "相机靠近现有地标的结构节点，让结构细节占据画面主体",
+                  "相机提高后向下俯拍，展示地面的平面格局和已有物体的间距",
+                  "相机移至场地相对的一端，沿反方向看向原地标",
+                  "相机移至地点边缘向内侧斜看，把地点边界与内部空间的关系纳入画面",
+                  "相机靠近地面，取样已有地表纹理与相邻物体的接触处"),
+        "theme": ("相机后撤，用远景突出主题主体与环境的大小对比",
+                  "相机靠近主题细节，取能看清材质表面与现有光源落点的方向",
+                  "相机横移，用主题主体和已有地标的遮挡与层次表现纵深",
+                  "相机移至亮背景一侧的对面，以清晰的边缘剪影突出主题轮廓",
+                  "相机从上方斜向下看，用已存在形体的几何关系组织画面",
+                  "相机沿地表向主题主体仰拍，突出近处地面和主体之间的透视",
+                  "相机从主题主体外侧以中景取景，展示主体与最直接相关的环境细节",
+                  "相机横移，使主体位于一侧，利用地点内原有的空旷区域形成留白"),
+        "metaphor": ("相机后撤至环境中景，同时展现隐喻物体和它所处的环境",
+                     "改变机位，用同场既有物体作尺度参照，突出隐喻物体的体量",
+                     "相机靠近隐喻物体，用特写呈现表面材质和结构纹理",
+                     "相机移至斜侧方向，同时展示隐喻物体的受光面和它的投影",
+                     "相机从上方俯拍，呈现物体原有的平面形状与几何结构",
+                     "相机降至物体下方仰拍，突出物体和既有背景之间的轮廓边界",
+                     "相机从斜上方取中近景，展示物体上有叙事含义的现有局部及其在整体中的位置",
+                     "相机将物体单独取入近景，仅在边缘留出少量同一地点的环境"),
+    }
+    continuity = "保留同一主体、地点、姿态和时刻，按新机位决定哪些细节入镜。"
+    source = "参考图仅用于识别主体外观，不沿用原图景别、角度或画面位置。" if image_identity else ""
+    return directions[kind][index] + "。" + continuity + source
+
+
+def variant_uses_image(kind, spec):
+    return kind == "character" and spec.provider in {"seedream", "minimax-image"} and bool(spec.max_reference_images)
+
+
+def variant_image_prompt(asset, index, spec, *, frame_data=None):
+    direction = variant_direction(asset.kind, index, variant_uses_image(asset.kind, spec))
+    saved = asset.preparation.get("reference_frame", {})
+    frame_data = frame_data or saved.get("frame")
+    if frame_data:
+        frame = Frame.model_validate(frame_data)
+        prompt, omitted = compile_variant(frame, spec.max_prompt_chars, direction)
+        return prompt, {"frame": frame.model_dump(), "variation": direction, "variant_framing": True,
+                        "omitted_optional_fields": omitted}
+    # Imported and pre-contract references have no Frame; use their own source descriptions.
+    details = "。".join(filter(None, (physical_details(x) for x in
+                      (asset.name, asset.description, asset.visual_prompt, asset.invariants, asset.feedback))))
+    prompt = direction + details + "。单帧、单一时刻、连续空间；无拼贴、文字、水印。"
+    if len(prompt) > spec.max_prompt_chars:
+        raise FrameCapacity("变体的主体与固定特征超出图片模型限制，请选择支持更长提示词的图片模型")
+    return prompt, {"variation": direction, "variant_framing": True}
+
+
+def validate_variant_capacity(project, asset, frame, spec):
+    for index in range(project.brief.variants_per_asset):
+        variant_image_prompt(asset, index, spec, frame_data=frame.model_dump())
 
 
 def reference_context(project):
@@ -93,6 +165,7 @@ def planning_task(project, batch, limit, *, issues=None, current=None):
     task += json.dumps(frame_sources(project, batch[0][0]), ensure_ascii=False)
     task += "\n原文中的实体名称候选（须同时存在于对应画面字段）：\n"
     task += json.dumps(frame_anchor_candidates(project), ensure_ascii=False)
+    task += "\n引文只复制连续原句；镜号和时间范围不属于引文，不要加在摘录前。"
     if issues:
         task += "\n仅修复以下素材的契约问题，已通过的素材无需返回：\n"
         task += json.dumps({"issues": issues, "current": current}, ensure_ascii=False)
@@ -111,6 +184,27 @@ def original_planning_inputs(request):
         return context, {a["id"]: a for a in assets}
     except (ValueError, KeyError, IndexError, TypeError):
         return None, {}
+
+
+class ReferencePlanBlocked(ValueError):
+    def __init__(self):
+        super().__init__("参考素材画面计划需处理；已通过的素材可先生成")
+
+
+def planning_issue_codes(problems):
+    codes = []
+    for problem in problems:
+        if problem.startswith("画面依据不在原文中："):
+            codes.append("evidence")
+        elif problem.startswith(("subject 的", "setting 的")):
+            codes.append("anchor")
+        elif problem.startswith("画面包含多个时刻或拼贴："):
+            codes.append("multiple_frames")
+        elif "超出图片模型限制" in problem:
+            codes.append("capacity")
+        else:
+            codes.append("format")
+    return list(dict.fromkeys(codes))
 
 
 class ReferencePromptOperations:
@@ -134,6 +228,10 @@ class ReferencePromptOperations:
                     raise Conflict("参考图规划原请求结果待核实；请核实后允许付费重试再修改素材")
                 if asset.id not in previous["reset_asset_ids"]:
                     previous["reset_asset_ids"].append(asset.id)
+        asset.preparation.pop("reference_plan_issue", None)
+        # A replacement candidate belongs to the previous active image. Prior
+        # requests and media remain in the project revision history.
+        asset.preparation.pop("variant_candidates", None)
 
     async def prepare_reference_prompts(self, project, job, assets, *, variants=False):
         _, spec = self.settings.choose("image", project.brief)
@@ -173,10 +271,13 @@ class ReferencePromptOperations:
                 continue
             try:
                 frame = Frame.model_validate(saved["frame"])
-                for label in (variant_labels(item[0].kind, project.brief.content_language == "en") if variants else [""]):
-                    compile_frame(frame, spec.max_prompt_chars, label)
-            except FrameCapacity:
+                if variants:
+                    validate_variant_capacity(project, item[0], frame, spec)
+                else:
+                    compile_frame(frame, spec.max_prompt_chars)
+            except ValueError:
                 missing.append(item)
+        blocked = set()
         # Resume the exact saved batch, even when a continuation selects only part of it.
         for owner in project.assets:
             request = owner.preparation.get("reference_request")
@@ -187,14 +288,35 @@ class ReferencePromptOperations:
                         continue
                     match = next((i for i in candidates if i[0].id == asset.id), None)
                     if match is None:
-                        raise TextSubmissionUnconfirmed("参考图规划的原输入已改变；先核实已保存请求，避免重复付费")
+                        # Ready siblings can leave the planning set after partial image generation.
+                        continue
                     if match[2] != request["fingerprints"][asset.id]:
                         original_context, original_assets = original_planning_inputs(request)
+                        saved = asset.preparation.get("reference_frame", {})
+                        # Round two asks for unresolved items only. Recheck previously validated
+                        # siblings instead of demanding their original inputs in the repair task.
+                        if (original_context == context and asset.id not in original_assets
+                                and saved.get("fingerprint") == request["fingerprints"][asset.id]
+                                and saved.get("frame")):
+                            try:
+                                frame = Frame.model_validate(saved["frame"])
+                                if frame_issues(frame, frame_sources(project, asset)):
+                                    raise ValueError("Saved frame no longer passes grounding")
+                                if variants:
+                                    validate_variant_capacity(project, asset, frame, spec)
+                                else:
+                                    compile_frame(frame, spec.max_prompt_chars)
+                            except ValueError:
+                                pass
+                            else:
+                                saved["fingerprint"] = match[2]
+                                continue
                         if original_context != context or original_assets.get(asset.id) != match[1]:
                             raise TextSubmissionUnconfirmed("参考图规划的原输入已改变；先核实已保存请求，避免重复付费")
                     batch.append(match)
-                await self.plan_reference_batch(project, job, batch, spec, request=request, owner=owner,
-                                                variants=variants)
+                if batch:
+                    blocked.update(await self.plan_reference_batch(project, job, batch, spec, request=request,
+                                                                   owner=owner, variants=variants))
                 missing = [i for i in missing if i[0].id not in request["fingerprints"]]
         if missing:
             # Do not supersede unknown requests from the previous free-text contract.
@@ -204,10 +326,10 @@ class ReferencePromptOperations:
             _, text_spec = self.settings.choose("text", project.brief)
             batch_size = max(1, min(4, (text_spec.max_tokens - 1024) // 1400))
             for start in range(0, len(missing), batch_size):
-                await self.plan_reference_batch(project, job, missing[start:start + batch_size], spec,
-                                                variants=variants)
+                blocked.update(await self.plan_reference_batch(
+                    project, job, missing[start:start + batch_size], spec, variants=variants))
         for asset, _, _, legacy in candidates:
-            if legacy:
+            if legacy and asset.id not in blocked:
                 asset.preparation.setdefault("reference_history", []).append({
                     "reason": "旧公共模板注入无关场馆；按当前剧本重新生成",
                     "reference": deepcopy(asset.reference), "variants": deepcopy(asset.variants)})
@@ -215,6 +337,7 @@ class ReferencePromptOperations:
                 asset.variants = []
         if any(item[3] for item in candidates):
             await run_io(self.save, project)
+        return blocked
 
     async def plan_reference_batch(self, project, job, batch, spec, *, request=None, owner=None, variants=False):
         owner = owner or batch[0][0]
@@ -228,14 +351,11 @@ class ReferencePromptOperations:
         while True:
             await run_io(self.checkpoint, job, "整理参考图：校验主体依据、单帧状态与模型容量")
             mock = {"frames": [
-                {"asset_id": a.id, "subject": frame_sources(project, a)["asset"][:120].split("\n")[0]
-                 if len(a.name) >= 2 else frame_sources(project, a)["asset"][:2],
-                 "setting": a.name[:120] if len(a.name) >= 2 else frame_sources(project, a)["asset"][:2],
+                {"asset_id": a.id, "subject": a.name[:120],
+                 "setting": a.name[:120],
                  "state": "动作刚开始，主体清晰可见",
-                 "subject_anchor": {"source": "asset", "quote": a.name[:120] if len(a.name) >= 2
-                                    else frame_sources(project, a)["asset"][:2]},
-                 "setting_anchor": {"source": "asset", "quote": a.name[:120] if len(a.name) >= 2
-                                    else frame_sources(project, a)["asset"][:2]},
+                 "subject_anchor": {"source": "asset", "quote": a.name[:120]},
+                 "setting_anchor": {"source": "asset", "quote": a.name[:120]},
                  "evidence": [{"source": "asset", "quote": frame_sources(project, a)["asset"][:200]}]}
                 for a, *_ in batch]}
             issues, compiled = {}, {}
@@ -256,9 +376,11 @@ class ReferencePromptOperations:
                 if saved.get("fingerprint") == fingerprint and saved.get("frame"):
                     try:
                         saved_frame = Frame.model_validate(saved["frame"])
-                        for label in (variant_labels(asset.kind, project.brief.content_language == "en")
-                                      if variants else [""]):
-                            compile_frame(saved_frame, spec.max_prompt_chars, label)
+                        if variants:
+                            validate_variant_capacity(project, asset, saved_frame, spec)
+                        else:
+                            compile_frame(saved_frame, spec.max_prompt_chars)
+                        asset.preparation.pop("reference_plan_issue", None)
                         continue
                     except ValueError:
                         pass
@@ -272,8 +394,8 @@ class ReferencePromptOperations:
                 problems = frame_issues(frame, sources)
                 try:
                     prompt, omitted = compile_frame(frame, spec.max_prompt_chars)
-                    for label in (variant_labels(asset.kind, project.brief.content_language == "en") if variants else []):
-                        compile_frame(frame, spec.max_prompt_chars, label)
+                    if variants:
+                        validate_variant_capacity(project, asset, frame, spec)
                     compiled[asset.id] = (prompt, omitted)
                 except FrameCapacity as error:
                     problems.append(str(error))
@@ -282,6 +404,7 @@ class ReferencePromptOperations:
                     unresolved.append((asset, content, fingerprint, legacy))
                 else:
                     prompt, omitted = compiled[asset.id]
+                    asset.preparation.pop("reference_plan_issue", None)
                     asset.preparation["reference_frame"] = {
                         "fingerprint": fingerprint, "frame": frame.model_dump(), "prompt": prompt,
                         "checks": {"status": "validated", "scope": "text_contract",
@@ -290,7 +413,7 @@ class ReferencePromptOperations:
             if not unresolved:
                 owner.preparation.pop("reference_request", None)
                 await run_io(self.save, project)
-                return
+                return set()
             # Inventory omissions get one bounded split into single-asset work. Never split an
             # unknown request, or turn a persistent single-asset conflict into an infinite retry.
             inventory_failure = bool(duplicates or issues.get("schema")
@@ -303,13 +426,17 @@ class ReferencePromptOperations:
                     "reset_asset_ids": []})
                 owner.preparation.pop("reference_request", None)
                 await run_io(self.save, project)
+                blocked = set()
                 for item in unresolved:
-                    await self.plan_reference_batch(project, job, [item], spec, variants=variants)
-                return
+                    blocked.update(await self.plan_reference_batch(project, job, [item], spec, variants=variants))
+                return blocked
             if request["round"] >= 2:
                 request["issues"] = issues
+                for asset, *_ in unresolved:
+                    asset.preparation["reference_plan_issue"] = {
+                        "job_id": job["id"], "reasons": planning_issue_codes(issues[asset.id])}
                 await run_io(self.save, project)
-                raise ValueError("参考图画面计划仍有明确冲突；已保留计划与原素材，尚未提交付费图片请求")
+                return {asset.id for asset, *_ in unresolved}
             remaining = unresolved
             request = {**request, "round": 2,
                        "task": planning_task(project, remaining, spec.max_prompt_chars,

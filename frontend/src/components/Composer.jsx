@@ -6,8 +6,8 @@
 import { t, getLanguage } from "../i18n.js";
 
 import React, { useEffect, useRef, useState } from "react";
-import { modelAvailable, modelLabel, selectModel } from "../api/modelSelection";
-import { browserSettingsStorage, compatibleSettings, modelPreferences, restoreSettings, saveSettings } from "../api/composerSettings";
+import { modelAvailable, modelLabel, modelSupportsProject, selectModel } from "../api/modelSelection";
+import { browserSettingsStorage, compatibleSettings, modelPreferences, restoreSettings, saveSettings, sessionSettingsKey } from "../api/composerSettings";
 
 const skillNames = { "video-production": "视频制作", storyboard: "分镜设计", "audio-subtitles": "音频与字幕",
   "seedance-generation": "Seedance 视频生成", "content-strategy": "内容策划", "web-research": "联网搜索",
@@ -26,20 +26,24 @@ function ModelIcon({ kind }) {
   return <svg className="model-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor"
     strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{t(paths[kind])}</svg>;
 }
-export default function Composer({ api, models, skills, mode, session, projectLanguage, send, saveModels, busy, onError, draft, setDraft }) {
+export default function Composer({ api, models, skills, mode, session, projectTitle, projectLanguage, send, saveModels, busy, onError, draft, setDraft }) {
+  const [projectTarget, setProjectTarget] = useState("current");
+  const currentProject = !!session?.project_id && projectTarget === "current";
+  const settingsSession = currentProject ? session : { ...session, project_id: null };
   const [settings, setSettings] = useState(() => restoreSettings(models, mode, session, browserSettingsStorage()));
   const { choices, resolution, seconds, ratio, imageSize, voice, audio, ambientAudio, subtitles, contentLanguageChoice } = settings;
   const settingsRef = useRef(settings);
   const [preferenceStatus, setPreferenceStatus] = useState("");
   const preferenceRequest = useRef(0);
   function updateSettings(changes) {
-    const next = compatibleSettings({ ...settingsRef.current, ...changes }, models, mode, session);
+    const next = compatibleSettings({ ...settingsRef.current, ...changes }, models, mode, settingsSession);
     settingsRef.current = next;
     setSettings(next);
-    if (!saveSettings(next, mode, session, browserSettingsStorage())) {
+    if (!saveSettings(next, mode, settingsSession, browserSettingsStorage())) {
       onError(t("浏览器无法保存制作设置，请检查浏览器存储权限；当前选择仍可用于发送消息。"));
     }
-    if ((changes.choices || "resolution" in changes || "voice" in changes || "ambientAudio" in changes) && session?.id) {
+    if ((changes.choices || "resolution" in changes || "voice" in changes
+        || "ambientAudio" in changes || "subtitles" in changes) && session?.id && projectTarget !== "new") {
       const request = ++preferenceRequest.current;
       setPreferenceStatus("saving");
       saveModels(session.id, modelPreferences(next.choices, next)).then(() => {
@@ -64,7 +68,7 @@ export default function Composer({ api, models, skills, mode, session, projectLa
   const [files, setFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
-  const contentLanguage = session?.project_id ? projectLanguage || session.content_language || "zh"
+  const contentLanguage = currentProject ? projectLanguage || session.content_language || "zh"
     : contentLanguageChoice || session?.content_language || getLanguage();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const input = useRef();
@@ -95,29 +99,39 @@ export default function Composer({ api, models, skills, mode, session, projectLa
     && resolutions.includes(resolution) && durations.includes(Number(seconds)) && ratios.includes(ratio)
     && (!imageSize || images.some(value => value.size_profiles?.[imageSize]?.[ratio]))
     && (audio !== "voiceover" || !!effective.speech);
+  const acceptedSettingsKey = sessionSettingsKey(session);
   useEffect(() => {
-    if (!models.length) return;
+    if (!models.length || preferenceStatus === "saving" || preferenceStatus === "failed") return;
     const next = restoreSettings(models, mode, session, browserSettingsStorage());
     settingsRef.current = next;
     setSettings(next);
-  }, [session?.id, session?.project_id, models, mode]);
+  }, [acceptedSettingsKey, models, mode, preferenceStatus]);
   useEffect(() => {
     setFiles([]);
     ++preferenceRequest.current;
     setPreferenceStatus("");
   }, [session?.id]);
+  useEffect(() => { setProjectTarget("current"); }, [session?.id, session?.project_id]);
+  useEffect(() => {
+    if (projectTarget !== "current" || preferenceStatus === "saving" || preferenceStatus === "failed") return;
+    const next = restoreSettings(models, mode, session, browserSettingsStorage());
+    settingsRef.current = next;
+    setSettings(next);
+  }, [projectTarget]);
   async function submit(event) {
     event?.preventDefault();
     if (!draft.trim() || busy || uploading) return;
     const body = { Message: draft.trim(), Language: getLanguage(),
-      ...(!session?.project_id ? { ContentLanguage: contentLanguage } : {}),
+      ProjectTarget: currentProject ? "current" : "new",
+      ...(!currentProject ? { ContentLanguage: contentLanguage } : {}),
       RequestId: crypto.randomUUID(), Model: choices.text || "auto",
       ModelOverrides: Object.fromEntries(Object.entries(choices).filter(([kind, value]) => kind !== "text" && value)),
       Skill: skill || null, Attachments: files.map(file => file.filename),
       Delivery: { subtitles, ambient_audio: ambientAudio },
-      ...(valid ? { Resolution: resolution, ShotSeconds: Number(seconds), Ratio: ratio,
-        ImageSize: imageSize, VoiceId: voice, NativeAudio: audio === "native",
-        Voiceover: audio === "voiceover" } : {}) };
+      ...(valid ? { Resolution: resolution, VoiceId: voice,
+        ...(!currentProject ? { ShotSeconds: Number(seconds), Ratio: ratio,
+          ImageSize: imageSize, NativeAudio: audio === "native",
+          Voiceover: audio === "voiceover" } : {}) } : {}) };
     // 保留输入和附件直至服务端接收完成，失败时可以继续编辑。
     // Retain input and attachments until server acceptance completes so failed submissions remain
     // editable.
@@ -141,10 +155,25 @@ export default function Composer({ api, models, skills, mode, session, projectLa
   }
   return <div className="bottom"><form className="composer" onSubmit={submit}
     onKeyDown={event => { if (event.key === "Escape") setSettingsOpen(false); }}>
-    <div className="composer-caption"><span className="agentmode"><span aria-hidden="true">✦</span> ThinkReel
+    {session?.project_id ? <div className="composer-context">
+      <div id="composer-context" className={`composer-context-status${currentProject ? "" : " is-new"}`}
+        role="status" title={currentProject ? projectTitle : t("新题材独立制作，原项目保留")}>
+        <span className="composer-context-marker" aria-hidden="true" />
+        <span className="composer-context-label">{t(currentProject ? "当前项目" : "新项目")}</span>
+        <span className="composer-context-name">{currentProject ? projectTitle || t("制作项目") : t("原项目保留")}</span>
+      </div>
+      <button type="button" className="composer-context-action" disabled={busy}
+        onClick={() => setProjectTarget(currentProject ? "new" : "current")}>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          {currentProject ? <path d="M8 3v10M3 8h10" /> : <path d="m6 4-4 4 4 4M2 8h11" />}
+        </svg>
+        {t(currentProject ? "另做新项目" : "返回当前项目")}
+      </button>
+    </div> : <div className="composer-caption"><span className="agentmode"><span aria-hidden="true">✦</span> ThinkReel
       <span className="studio-divider">/</span><span className="studio-label">{t("创作控制台")}</span></span>
       <span><kbd>Enter</kbd>{t("发送")}<span className="caption-divider">·</span> <kbd>Shift + Enter</kbd>{t("换行")}</span>
-    </div>
+    </div>}
     {uploading && <div className="working-status upload-status" role="status">
       <i className="reference-spinner" aria-hidden="true" />
       <span>{t("正在上传素材")}{uploadProgress && ` ${uploadProgress.index} / ${uploadProgress.total}：${uploadProgress.name}`}</span>
@@ -152,7 +181,8 @@ export default function Composer({ api, models, skills, mode, session, projectLa
     {!!files.length && <div className="attachlist">{files.map(file => <button type="button" key={file.filename}
       disabled={busy} onClick={() => setFiles(values => values.filter(f => f.filename !== file.filename))}>
       {file.name} ×</button>)}</div>}
-    <textarea aria-label={t("创作消息")} placeholder={t("描述你想制作的视频，或粘贴原文…")}
+    <textarea aria-label={t("创作消息")} aria-describedby={session?.project_id ? "composer-context" : undefined} placeholder={t(currentProject
+      ? "继续制作，或描述要修改的标题、时长、剧情、配音…" : "描述新题材，或先讨论创作方向…")}
       value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} rows={2}
       onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) submit(e); }} />
     <div className="composer-toolbar">
@@ -183,9 +213,10 @@ export default function Composer({ api, models, skills, mode, session, projectLa
             && <option value={choices[kind]} disabled>{t(choices[kind])}{t("· 已移除")}</option>}
           {models.filter(model => model.kind === kind).map(model => <option key={model.id} value={model.id}
             title={modelDetails(model)}
-            disabled={!modelAvailable(model, mode)}>
+            disabled={!modelAvailable(model, mode) || !modelSupportsProject(model, mode, settingsSession)}>
             {modelLabel(model)}{model.default ? t(" · 推荐") : ""}
             {mode !== "mock" && (!model.configured ? t(" · 未配置") : !model.priced ? t(" · 未报价") : "")}
+            {!modelSupportsProject(model, mode, settingsSession) ? t(" · 与当前项目规格不兼容") : ""}
           </option>)}
         </select></label>)}</div>
       <div className="composer-footer"><div className="production-controls">
@@ -193,16 +224,16 @@ export default function Composer({ api, models, skills, mode, session, projectLa
         {!resolutions.includes(resolution) && <option value={resolution} disabled>{resolution}</option>}
         {resolutions.map(value => <option key={value}>{value}</option>)}
       </select>
-      <select aria-label={t("画幅")} title={t("画幅")} disabled={busy} value={ratio} onChange={e => setRatio(e.target.value)}>
+      <select aria-label={t("画幅")} title={t("画幅")} disabled={busy || currentProject} value={ratio} onChange={e => setRatio(e.target.value)}>
         {!ratios.includes(ratio) && <option value={ratio} disabled>{ratio}</option>}
         {ratios.map(value => <option key={value}>{value}</option>)}
       </select>
-      <select aria-label={t("图片尺寸")} disabled={busy} value={imageSize} onChange={e => setImageSize(e.target.value)}>
+      <select aria-label={t("图片尺寸")} disabled={busy || currentProject} value={imageSize} onChange={e => setImageSize(e.target.value)}>
         <option value="">{t("图片尺寸 · 默认")}</option>
         {imageSize && !imageSizes.includes(imageSize) && <option value={imageSize} disabled>{imageSize}</option>}
         {imageSizes.map(value => <option key={value}>{value}</option>)}
       </select>
-      <select aria-label={t("声音制作")} disabled={busy} value={audio} onChange={e => setAudio(e.target.value)}>
+      <select aria-label={t("声音制作")} disabled={busy || currentProject} value={audio} onChange={e => setAudio(e.target.value)}>
         <option value="voiceover">{t("后期配音")}</option>
         <option value="native" disabled={!videos.some(value => value.native_audio)}>{t("原生声音")}</option>
         <option value="silent">{t("保留原声 · 不配音")}</option>
@@ -215,7 +246,7 @@ export default function Composer({ api, models, skills, mode, session, projectLa
           <option value="none">{t("环境声 · 不生成")}</option>
         </> : <option value="unavailable">{t("环境声 · 需后期添加")}</option>}
       </select>
-      <select aria-label={t("创作语言")} title={t("创作语言")} disabled={busy || !!session?.project_id}
+      <select aria-label={t("创作语言")} title={t("创作语言")} disabled={busy || currentProject}
         value={contentLanguage} onChange={e => setContentLanguage(e.target.value)}>
         <option value="zh">{t("中文创作")}</option><option value="en">{t("英文创作")}</option>
       </select>
@@ -233,7 +264,7 @@ export default function Composer({ api, models, skills, mode, session, projectLa
           {t(speech?.voice_names?.[value] || value)}
         </option>)}
       </select>}
-      <select aria-label={t("镜头时长")} disabled={busy} value={seconds} onChange={e => setSeconds(Number(e.target.value))}>
+      <select aria-label={t("镜头时长")} disabled={busy || currentProject} value={seconds} onChange={e => setSeconds(Number(e.target.value))}>
         {!durations.includes(Number(seconds)) && <option value={seconds} disabled>{seconds}{t("秒/镜头")}</option>}
         {durations.map(value => <option key={value} value={value}>{value}{t("秒/镜头")}</option>)}
       </select>
@@ -243,6 +274,7 @@ export default function Composer({ api, models, skills, mode, session, projectLa
       </select></div>
       </div>
     </div></form>
+    {settingsOpen && currentProject && <div className="note">{t("在聊天中描述要调整的制作要求；草稿直接修改，影响已有内容时保留原版并建立同题材调整版。配音和字幕可在原项目修改。")}</div>}
     {preferenceStatus && <div className="note" role="status">{t(preferenceStatus === "saving"
       ? "正在保存模型选择…" : preferenceStatus === "saved" ? "模型选择已保存"
         : "模型选择仅保存在当前浏览器，服务端保存未完成。")}</div>}

@@ -15,6 +15,7 @@ class Submit(Schema):
     stage: Stage
     episode_numbers: list[int] = Field(default_factory=list, max_length=100)
     asset_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    variant_index: int | None = Field(default=None, ge=0)
     storyboard_operation: Literal["repair"] | None = None
     confirm_after_repair: bool = False
     reexport: Literal[True] | None = None
@@ -22,7 +23,10 @@ class Submit(Schema):
 
     @model_validator(mode="after")
     def storyboard_only(self):
-        if self.asset_ids is not None and self.stage != Stage.REFERENCES:
+        if self.variant_index is not None:
+            if self.stage != Stage.VARIANTS or len(self.asset_ids or []) != 1:
+                raise ValueError("重做变体须指定一项素材与一个变体")
+        elif self.asset_ids is not None and self.stage != Stage.REFERENCES:
             raise ValueError("限定素材仅适用于参考素材生成")
         if self.asset_ids and len(set(self.asset_ids)) != len(self.asset_ids):
             raise ValueError("素材 ID 不能重复")

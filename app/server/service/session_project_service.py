@@ -7,6 +7,14 @@ from app.server.service.async_io import run_io
 
 
 class SessionProjectService:
+    @staticmethod
+    def project_options(project):
+        brief = project.brief
+        return {**{key: getattr(brief, key) for key in (
+            "resolution", "shot_seconds", "ratio", "image_size", "voice_id",
+            "native_audio", "voiceover", "content_language")},
+            "delivery": brief.delivery.model_dump()}
+
     def __init__(self, sessions, service):
         self.sessions, self.service = sessions, service
         self.recovered = set()
@@ -33,7 +41,7 @@ class SessionProjectService:
                 if message["role"] != "assistant" or not isinstance(message.get("content"), dict):
                     continue
                 for raw in message["content"].get("raw_msgs") or []:
-                    if not isinstance(raw, dict) or raw.get("role") != "tool" or raw.get("name") not in {"create_project", "submit_production"}:
+                    if not isinstance(raw, dict) or raw.get("role") != "tool" or raw.get("name") not in {"create_project", "update_project", "submit_production"}:
                         continue
                     try:
                         result = json.loads(raw["content"])
@@ -65,13 +73,9 @@ class SessionProjectService:
             raise ValueError("只能切换到当前会话中的项目，请先查看项目列表")
         project = await run_io(self.service.project, project_id)
         # Restore project specifications while retaining the conversation's explicit model preferences.
-        brief = project.brief
-        options = {key: getattr(brief, key) for key in (
-            "resolution", "shot_seconds", "ratio", "image_size", "voice_id",
-            "native_audio", "voiceover", "content_language")}
         await self.sessions.update_session(session_id, project_id=project_id,
                                            require_idle=require_idle,
-                                           delivery=brief.delivery.model_dump(), **options)
+                                           **self.project_options(project))
         return project
 
     async def ensure_idle(self, session_id):

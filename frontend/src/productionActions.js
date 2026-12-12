@@ -10,6 +10,9 @@ export function actionText(action, target, approved, project, pending = false) {
     : t("已创建视频新版本，按当前模型重做所选片段并合成成片；可切回原作品");
   if (action === "text_recovery") return pending ? t("正在恢复文本制作…") : t("已恢复本集文本制作，保留其他请求和已完成产物");
   if (action === "assets_confirm") return pending ? t("正在批量确认…") : t("参考素材已批量确认");
+  if (action === "variant_rebuild") return pending ? t("正在提交变体重做…") : t("已提交单张变体重做，确认候选前继续保留原图");
+  if (action === "variant_apply") return pending ? t("正在采用候选图…") : t("已采用新版变体，原图可在该变体下查看");
+  if (action === "variant_resume") return pending ? t("正在继续变体任务…") : t("已继续本张变体的原任务，确认候选前继续保留原图");
   if (action === "storyboard_repair") return pending ? t("正在提交第 {0} 集分镜声音调整…", [target])
     : t("已提交第 {0} 集分镜声音调整，完成后请重新审阅并确认", [target]);
   if (action === "optimize") return pending ? t("正在提交优化任务…") : t("已提交优化，修复后继续制作");
