@@ -10,7 +10,6 @@ import { MediaPreview } from "./MediaPreview";
 
 export default function RevisionDialog({ item, value, onChange, onSubmit, onClose, disabled, api }) {
   const dialog = useRef(null);
-  const input = useRef(null);
   const feedbackInput = useRef(null);
   const submitting = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -33,7 +32,7 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
   useEffect(() => {
     const element = dialog.current;
     element.showModal();
-    input.current?.focus();
+    feedbackInput.current?.focus();
     return () => element.close();
   }, []);
 
@@ -55,6 +54,34 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
       submitting.current = false;
       setSaving(false);
     }
+  }
+
+  function feedbackEditor() {
+    return <>
+      <label className="revision-section-label" htmlFor="revision-feedback">{t("你想怎么修改？")}</label>
+      <textarea id="revision-feedback" ref={element => { feedbackInput.current = element; }}
+        value={value} maxLength={4000} disabled={locked}
+        aria-describedby="revision-input-hint" aria-invalid={!!error}
+        placeholder={script
+          ? t("例如：减少唱词，增加李二与魏征的互动；保留朝堂舞台设定，结尾呼应开场，每集控制在 60 秒。")
+          : asset
+          ? t("例如：眼睛长在动物头部，露出眼睑和轮廓；保留废墟与冷蓝灰侧光，去掉机械眼和发光环。")
+          : t("例如：第一镜直接展示冲突，缩短空镜停留，让人物动作与对白衔接更自然。")}
+        onChange={event => { onChange(event.target.value); setError(""); }} />
+      <div className="revision-input-meta" id="revision-input-hint">
+        <span>{asset ? t("只写这里也可以。生成前会把新要求合入画面计划，保留未要求改变的视觉锚点。")
+          : t("描述具体变化，也可以注明想保留的部分")}</span>
+        <span>{value.length.toLocaleString()} / 4,000</span>
+      </div>
+      <div className="revision-suggestions" aria-label={t("修改方向")}>
+        {suggestions.map(label => <button type="button" key={label} disabled={locked}
+          onClick={() => {
+            onChange(`${value}${value.trim() ? "\n" : ""}${label}：`.slice(0, 4000));
+            setError("");
+            feedbackInput.current?.focus();
+          }}>+ {label}</button>)}
+      </div>
+    </>;
   }
 
   return <dialog ref={dialog} className="revision-dialog" aria-labelledby="revision-title"
@@ -101,12 +128,17 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
                 disabled={locked} placeholder="https://…" onChange={event => { setUrl(event.target.value); setError(""); }} />
               <p className="revision-next">{t("使用你有权使用的图片。导入后预览并确认，再继续制作。")}</p>
             </> : <>
-              <label className="revision-section-label" htmlFor="reference-visual">{t("实际画面描述")}</label>
-              <textarea id="reference-visual" ref={input} value={visual} maxLength={8000} disabled={locked}
+              {feedbackEditor()}
+              <details className="revision-reference-fields">
+              <summary>{t("手动编辑画面描述与视觉锚点")}</summary>
+              <p className="muted">{t("这里是规划前的描述与保留项，可直接修改。生成后在素材卡片查看实际生成依据。")}</p>
+              <label className="revision-section-label" htmlFor="reference-visual">{t("画面描述 · 本次规划的基础")}</label>
+              <textarea id="reference-visual" value={visual} maxLength={8000} disabled={locked}
                 onChange={event => { setVisual(event.target.value); setError(""); }} />
               <label className="revision-section-label" htmlFor="reference-invariants">{t("视觉锚点 · 希望保持的特征")}</label>
               <textarea id="reference-invariants" value={invariants} maxLength={4000} disabled={locked}
                 onChange={event => { setInvariants(event.target.value); setError(""); }} />
+              </details>
             </>}
             {item.recovery?.unknown && <label className="revision-next">
               <input type="checkbox" checked={acknowledged} disabled={locked}
@@ -119,32 +151,7 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
                 setNumbers(values => event.target.checked ? [...values, number].sort((a, b) => a - b)
                   : values.filter(value => value !== number))} />{t("第")}{number}{t("集")}</label>)}
           </fieldset>}
-          {!importing && <>
-          <label className="revision-section-label" htmlFor="revision-feedback">{asset ? t("补充修改要求（可选）") : t("你想怎么修改？")}</label>
-          <textarea id="revision-feedback" ref={element => {
-            feedbackInput.current = element;
-            if (!asset) input.current = element;
-          }} value={value} maxLength={4000} disabled={locked}
-            aria-describedby="revision-input-hint" aria-invalid={!!error}
-            placeholder={script
-              ? t("例如：减少唱词，增加李二与魏征的互动；保留朝堂舞台设定，结尾呼应开场，每集控制在 60 秒。")
-              : asset
-              ? t("例如：保留人物和服装，把背景改成金红色舞台，镜头拉近一些，表情更自然。")
-              : t("例如：第一镜直接展示冲突，缩短空镜停留，让人物动作与对白衔接更自然。")}
-            onChange={event => { onChange(event.target.value); setError(""); }} />
-          <div className="revision-input-meta" id="revision-input-hint">
-            <span>{t("描述具体变化，也可以注明想保留的部分")}</span>
-            <span>{value.length.toLocaleString()} / 4,000</span>
-          </div>
-          <div className="revision-suggestions" aria-label={t("修改方向")}>
-            {suggestions.map(label => <button type="button" key={label} disabled={locked}
-              onClick={() => {
-                onChange(`${value}${value.trim() ? "\n" : ""}${label}：`.slice(0, 4000));
-                setError("");
-                feedbackInput.current?.focus();
-              }}>+ {label}</button>)}
-          </div>
-          </>}
+          {!asset && feedbackEditor()}
           <p className="revision-next">{script
             ? t("提交后自动调整并审稿。整份新版完成前保留当前剧本，完成后可对照上一版再选择。")
             : importing ? t("导入只归档图片，不调用图片生成模型。")

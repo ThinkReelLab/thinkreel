@@ -52,14 +52,14 @@ export default function useStudio(token, onError, onUnauthorized) {
       try {
         const data = await api.json(`/api/sessions/${encodeURIComponent(id)}`);
         if (currentRef.current === id && scope.current === sessionState)
-          setSnapshot(sessionState.snapshot(data));
+          setSnapshot(sessionState.snapshot(jobCancellation.reconcile(data)));
       } catch (error) {
         // The preference write has succeeded; a failed refresh must not block future submissions.
         if (currentRef.current === id && scope.current === sessionState) onError(error.message);
       }
     }
     return newest;
-  }), [api, sessionState, onError]);
+  }), [api, sessionState, jobCancellation, onError]);
   const saveModels = useCallback((id, choices) => modelPreferences.save(id, choices), [modelPreferences]);
   const listSessions = useCallback(async () => {
     const history = await api.json("/api/sessions/list");
@@ -461,15 +461,17 @@ export default function useStudio(token, onError, onUnauthorized) {
       }
     }
   }, [api, applySnapshot, listSessions, onError, snapshot?.project?.id, modelPreferences]);
-  const cancelJob = useCallback(async jobId => {
-    const id = currentRef.current, version = epoch.current;
-    const job = await jobCancellation.cancel(jobId);
-    if (scope.current === sessionState && currentRef.current === id && epoch.current === version) {
-      setSnapshot(value => value ? { ...value, jobs: (value.jobs || []).map(item =>
-        item.id === job.id && item.revision <= job.revision ? job : item) } : value);
-    }
-    return job;
+  const refreshCancelledJobs = useCallback(() => {
+    if (scope.current === sessionState) setSnapshot(value => jobCancellation.reconcile(value));
   }, [jobCancellation, sessionState]);
-  return { api, ...catalog, skills, sessions, snapshot, messages, current, busy, progress, open, newChat, send, cancelJob,
+  const cancelJob = useCallback(async jobId => {
+    await jobCancellation.cancel(jobId);
+    refreshCancelledJobs();
+  }, [jobCancellation, refreshCancelledJobs]);
+  const cancelProject = useCallback(async projectId => {
+    await jobCancellation.cancelProject(projectId);
+    refreshCancelledJobs();
+  }, [jobCancellation, refreshCancelledJobs]);
+  return { api, ...catalog, skills, sessions, snapshot, messages, current, busy, progress, open, newChat, send, cancelJob, cancelProject,
     action, updateNarration, recoverShot, switchProject, pendingAction, actionFeedback, deleteSession, updateSession, saveModels };
 }

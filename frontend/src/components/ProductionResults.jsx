@@ -33,7 +33,7 @@ import VoiceDialog from "./VoiceDialog";
 import ProductionStop from "./ProductionStop";
 
 export default function ProductionResults({ snapshot, api, action, updateNarration, pendingAction,
-  actionFeedback, busy, onError, onRecover, boardRef, storyboardTarget, onQualityEdit, models = [],
+  actionFeedback, busy, onError, onRecover, boardRef, storyboardTarget, onQualityEdit, onDirection, models = [],
   onSwitchProject, updateVoice, onCancelJob }) {
   const [voiceEditor, setVoiceEditor] = useState(null);
   const [excluded, setExcluded] = useState([]);
@@ -59,6 +59,7 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
   const productionStarted = episodes.some(episode => (episode.shots || []).some(shot =>
     [shot.remote, shot.clip, shot.voice].some(artifact => artifact && Object.keys(artifact).length > 0)));
   const readyAssets = assets.filter(asset => !asset.approved && asset.reference?.status === "ready");
+  const batchAssets = readyAssets.filter(asset => asset.reference.visual_review?.status !== "review");
   const pendingAssets = assets.filter(asset => !asset.approved);
   const reviewReferences = !active && !productionStarted && project.selected_script
     && !snapshot.next?.[0] && readyAssets.length > 0;
@@ -71,24 +72,32 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
         || item.state === "pending" && !item.generationBlock && item.shot.preflight?.status !== "blocked"));
   const plannedShots = project.brief.episode_seconds / project.brief.shot_seconds;
   const preview = (artifact, kind) => <MediaPreview artifact={artifact} kind={kind} api={api} onError={onError} />;
-  const openRevision = (type, target) => {
+  const openRevision = (type, target, suggested = "") => {
     const asset = type === "asset" ? assets.find(value => value.id === target) : null;
     const episode = type === "storyboard" ? episodes.find(value => String(value.script.number) === target) : null;
     const key = `${type}:${target}`;
+    const contract = asset?.reference?.reference_contract;
+    const frame = asset?.reference?.status === "ready" ? contract?.frame : null;
+    const applied = frame && ["subject", "setting", "state", "composition", "lighting", "style"]
+      .filter(field => !contract.omitted_optional_fields?.includes(field))
+      .map(field => frame[field]).filter(Boolean).join("\n");
     setRevision({
       type, target, key, name: asset?.name || t("第 {0} 集 · {1}", [target, episode?.script.title || "分镜"]),
       description: asset?.description || episode?.script.synopsis,
-      reference: asset?.reference, invariants: asset?.invariants, visualPrompt: asset?.visual_prompt,
+      reference: asset?.reference, invariants: frame ? frame.must_keep.join("\n") : asset?.invariants,
+      visualPrompt: applied || asset?.visual_prompt,
       recovery: asset ? imageRecovery(asset) : null,
     });
-    setRevisionDrafts(values => ({ ...values, [key]: values[key] ?? asset?.feedback ?? "" }));
+    const unapplied = !contract?.revision_feedback ? asset?.feedback : "";
+    setRevisionDrafts(values => ({ ...values, [key]: values[key]?.trim() ? values[key] : suggested || unapplied || "" }));
   };
-  const confirm = (type, target, ready = true, confirmed = false) => <div className="actions">
+  const confirm = (type, target, ready = true, confirmed = false, flagged = false) => <div className="actions">
     {ready && !confirmed &&
     <button className="primary" disabled={busy || active} onClick={() => action(type, target)}>
       {pendingAction?.action === type && pendingAction.target === target && pendingAction.approved
         ? t("正在确认…") : type === "storyboard" && snapshot.storyboard_checks?.[target]?.status === "blocked"
-          ? t("确认并自动修复分镜") : t("确认{0}", [t(type === "asset" ? "参考素材" : "本集分镜")])}</button>}
+          ? t("确认并自动修复分镜") : flagged ? t("查看后仍确认")
+            : t("确认{0}", [t(type === "asset" ? "参考素材" : "本集分镜")])}</button>}
     <button disabled={busy || active || (type === "asset" && productionStarted)}
       title={type === "asset" && productionStarted ? t("音视频制作已开始，调整素材请创建新项目版本") : undefined}
       onClick={() => openRevision(type, target)}>{ready ? t("提出修改") : t("修改或导入参考素材")}</button>
@@ -145,6 +154,10 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
     </details>}
     <StoryboardBoard snapshot={snapshot} boardRef={boardRef} target={storyboardTarget}
       onVoice={(episode, shot) => setVoiceEditor({ episode, shot })}
+      onTryShot={onRecover && ((number, shotId) => {
+        const item = productionShots(project, [number]).find(value => value.shot.id === shotId);
+        if (item) onRecover(item);
+      })}
       confirm={number => action("storyboard", String(number))} busy={busy} />
     {episodes.some(episode => episode.preflight?.status) && <div className="preflight-overview" aria-label={t("视频生成前检查")}>
       <b>{t("视频生成前检查")}</b>
@@ -156,7 +169,7 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
           <span className="preflight-problem" key={shot.id}>{t("镜头")}{shot.order}：{shot.preflight.issues.join("；")}</span>)}
       </p>)}
     </div>}
-    <ProductionShots project={project} api={api} onError={onError} onRecover={onRecover}
+    <ProductionShots project={project} api={api} onError={onError} onRecover={onRecover} onDirection={onDirection}
       busy={busy || active} onRemake={item => setRemake({
         episode: episodes.find(episode => episode.script.number === item.episode), shot: item.shot,
       })} />
@@ -244,13 +257,13 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
       </summary>
       {!productionStarted && assets.some(asset => !asset.approved) &&
         <div className="reference-review-actions">
-          <button className="batch-confirm" disabled={busy || active || !readyAssets.length}
-            title={t("一次确认全部已生成且待确认的参考素材，未生成的素材保持待确认。")}
+          <button className="batch-confirm" disabled={busy || active || !batchAssets.length}
+            title={t("批量确认跳过未生成及视觉审阅发现问题的素材。")}
             onClick={() => action("assets_confirm", "", true, "", [], {
-              AssetIds: readyAssets.map(asset => asset.id),
+              AssetIds: batchAssets.map(asset => asset.id),
             })}>
             {pendingAction?.action === "assets_confirm" ? t("正在批量确认…")
-              : t("批量确认（{0}）", [readyAssets.length])}
+              : t("批量确认（{0}）", [batchAssets.length])}
           </button>
         </div>}
       <div className="cards reference-cards">
@@ -265,6 +278,13 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
           ["generating", "saving"].includes(imageProgress(variant, jobs, "variants", snapshot.next)?.state))
           || variants.find(variant => imageProgress(variant, jobs, "variants", snapshot.next));
         const variantDone = variants.filter(variant => variant.status === "ready").length;
+        const review = asset.reference?.visual_review;
+        const reviewFlagged = review?.status === "review";
+        const suggestion = (review?.checks || []).filter(check => check.status === "issue" && check.fix)
+          .map(check => check.fix).join("\n").slice(0, 4000);
+        const frame = asset.reference?.reference_contract?.frame;
+        const appliedAnchors = frame?.must_keep || [];
+        const previous = asset.preparation?.reference_history?.at(-1)?.reference;
         return <article className={`card${progress?.active ? " reference-updating" : ""}`}
           key={asset.id} ref={asset.id === pendingAssets[0]?.id ? pendingReferenceRef : null}
           tabIndex={asset.id === pendingAssets[0]?.id ? -1 : undefined}>
@@ -272,16 +292,31 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
         <h3>{asset.name}</h3>{preview(asset.reference, "image")}
         <ReferenceProgress record={asset.reference} jobs={jobs} next={snapshot.next}
           assetId={asset.id} progress={progress} />
-        {asset.reference?.visual_review && <div className="muted" role="status">
-          <p>{t(asset.reference.visual_review.reason)}</p>
-          {(asset.reference.visual_review.checks || []).filter(check => check.status !== "clear")
+        {review && <div className={reviewFlagged ? "reference-visual-issue" : "muted"} role="status">
+          <p>{t(review.reason)}</p>
+          {(review.checks || []).filter(check => check.status !== "clear")
             .map(check => <p key={check.sample_id}>{check.evidence}{check.fix && ` · ${check.fix}`}</p>)}
+          {reviewFlagged && !asset.approved && <p>{t("已跳过批量确认。请先预览并逐张处理。")}</p>}
         </div>}
+        {reviewFlagged && suggestion && !productionStarted &&
+          <button type="button" disabled={busy || active} onClick={() => openRevision("asset", asset.id, suggestion)}>
+            {t("按审阅建议修改")}
+          </button>}
+        {asset.reference?.prompt && <details>
+          <summary>{t("查看实际生成依据")}</summary>
+          {asset.reference.revision_feedback && <p>{t("本次修改要求：{0}", [asset.reference.revision_feedback])}</p>}
+          <p>{asset.reference.prompt}</p>
+        </details>}
+        {previous && <details>
+          <summary>{t("查看上一版参考图")}</summary>
+          {preview(previous, "image")}
+        </details>}
         {variantPending && <ReferenceProgress record={variantPending} jobs={jobs} stage="variants"
           next={snapshot.next} compact label={t("变体已完成 {0} / {1}", [variantDone, variants.length])} />}
         <p>{asset.description}</p>
         <details><summary>{t("视觉锚点与变体 ·")}{asset.variants.length}</summary>
-          <p>{asset.invariants}</p><p>{asset.visual_prompt}</p>
+          {frame ? !!appliedAnchors.length && <p>{t("本图采用的视觉锚点：{0}", [appliedAnchors.join(" · ")])}</p>
+            : <><p>{asset.invariants}</p><p>{asset.visual_prompt}</p></>}
           {variants.map((variant, i) => {
             const draft = asset.preparation?.variant_candidates?.[i];
             const candidate = draft?.image;
@@ -351,7 +386,7 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
           {confirm("asset", asset.id, true, true)}
           {productionStarted && <p className="muted">{t("音视频制作已开始，调整素材请创建新项目版本。")}</p>}
         </>
-          : asset.reference?.status === "ready" ? confirm("asset", asset.id) : <>
+          : asset.reference?.status === "ready" ? confirm("asset", asset.id, true, false, reviewFlagged) : <>
             {!progress && <p className={recovery.rejected ? "revision-error" : "muted"}>{t(recovery.message)}</p>}
             {confirm("asset", asset.id, false)}
           </>}
@@ -497,11 +532,11 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
           card.scrollIntoView({ block: "center" });
           card.focus({ preventScroll: true });
         }}>{t("查看待确认素材")}</button>
-        <button className="continue" disabled={busy} onClick={() => action("assets_confirm", "", true, "", [], {
-          AssetIds: readyAssets.map(asset => asset.id),
+        {!!batchAssets.length && <button className="continue" disabled={busy} onClick={() => action("assets_confirm", "", true, "", [], {
+          AssetIds: batchAssets.map(asset => asset.id),
         })}>{pendingAction?.action === "assets_confirm" ? t("正在批量确认…")
-          : t(readyAssets.length === pendingAssets.length
-            ? "确认剩余参考素材（{0}）" : "确认已生成素材（{0}）", [readyAssets.length])}</button>
+          : t(batchAssets.length === pendingAssets.length
+            ? "确认剩余参考素材（{0}）" : "确认已生成素材（{0}）", [batchAssets.length])}</button>}
       </div>
     </div>}
     {!active && snapshot.next?.[0] && <>

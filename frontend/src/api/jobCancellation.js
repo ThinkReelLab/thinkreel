@@ -6,23 +6,31 @@
 export function createJobCancellation(api) {
   const pending = new Map();
   const accepted = new Map();
+  function request(path, jobsFrom) {
+    if (pending.has(path)) return pending.get(path);
+    const operation = api.json(path, {}, { signal: AbortSignal.timeout(10000) }).then(result => {
+      for (const job of jobsFrom(result)) {
+        if (job.cancel_requested && job.revision >= (accepted.get(job.id)?.revision ?? -1))
+          accepted.set(job.id, job);
+      }
+      return result;
+    }).finally(() => pending.delete(path));
+    pending.set(path, operation);
+    return operation;
+  }
   return {
     cancel(id) {
-      if (pending.has(id)) return pending.get(id);
-      const request = api.json(`/api/jobs/${encodeURIComponent(id)}/cancel`, {},
-        { signal: AbortSignal.timeout(10000) }).then(job => {
-        if (job.cancel_requested) accepted.set(id, job.revision);
-        return job;
-      }).finally(() => pending.delete(id));
-      pending.set(id, request);
-      return request;
+      return request(`/api/jobs/${encodeURIComponent(id)}/cancel`, job => [job]);
+    },
+    cancelProject(id) {
+      return request(`/api/projects/${encodeURIComponent(id)}/jobs/cancel`, result => result.jobs);
     },
     reconcile(data) {
       if (!data?.jobs) return data;
-      return { ...data, jobs: data.jobs.map(job =>
-        accepted.has(job.id) && (job.revision ?? 0) <= accepted.get(job.id)
-          && ["queued", "running"].includes(job.status)
-          ? { ...job, cancel_requested: true } : job) };
+      return { ...data, jobs: data.jobs.map(job => {
+        const update = accepted.get(job.id);
+        return update && (job.revision ?? 0) <= update.revision ? update : job;
+      }) };
     },
   };
 }

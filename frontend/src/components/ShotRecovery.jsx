@@ -261,8 +261,11 @@ export default function ShotRecovery({ item, studio, close, select, viewStoryboa
         if (result?.ok) close();
         return result;
       }} />}
-    {pending && !generationBlock && <button className="continue" disabled={disabled || !!queued || referenceBlocked} onClick={() => run("generate")}>
-      {working === "generate" ? t("正在提交…") : queued ? t("已排队生成视频") : t("生成此镜头视频")}</button>}
+    {pending && !generationBlock && <>
+      {!queued && <p className="shot-list-note">{t("自动准备本镜提示词和所需配音；不会提交其他镜头。")}</p>}
+      <button className="continue" disabled={disabled || !!queued || referenceBlocked} onClick={() => run("generate")}>
+        {working === "generate" ? t("正在提交…") : queued ? t("已排队生成视频") : t("仅生成此镜头")}</button>
+    </>}
     {pending && generationBlock && <button className="continue" disabled={disabled}
       onClick={() => generationBlock.action === "storyboard" ? viewStoryboard?.(item) : viewProduction?.()}>
       {generationBlock.action === "storyboard" ? t("查看并确认分镜") : t("返回项目完成准备")}</button>}

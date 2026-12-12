@@ -10,7 +10,7 @@ import { MediaPreview } from "./MediaPreview";
 import { productionShots } from "../productionShots";
 
 export default function ProductionShots({ project, episodeNumbers, api, onError, onRecover,
-  onRemake, busy = false, compact = false }) {
+  onRemake, onDirection, busy = false, compact = false }) {
   const [selected, setSelected] = useState(null);
   const container = useRef(null);
   useEffect(() => {
@@ -53,8 +53,11 @@ export default function ProductionShots({ project, episodeNumbers, api, onError,
         && <p className="shot-list-note">{t("此原片没有生成声音。可添加后期音轨，或开启环境声后确认费用并重做片段；原片保留。")}</p>}
       {current.shot.clip.audio_warning && <p className="shot-list-note">{t(current.shot.clip.audio_warning)}</p>}
       <p>{current.shot.beat}</p>
-      {onRemake && <button disabled={busy} onClick={() => onRemake(current)}>
-        {t("按当前模型重做片段")}</button>}
+      {(onRemake || onDirection) && <div className="actions">
+        {onDirection && <button onClick={() => onDirection(current)}>{t("按新方向调整")}</button>}
+        {onRemake && <button disabled={busy} onClick={() => onRemake(current)}>
+          {t("按当前模型重做片段")}</button>}
+      </div>}
     </div>}
   </section>;
 }

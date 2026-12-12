@@ -26,7 +26,8 @@ class ImagePromptRepair(Schema):
     frame: Frame | None = None
 
 
-def repaired_image_prompt(project, asset, repair, limit, *, script="", require_frame=False, variant_direction=""):
+def repaired_image_prompt(project, asset, repair, limit, *, script="", require_frame=False, variant_direction="",
+                          revision_feedback=""):
     from app.server.service.reference_prompt_service import frame_anchor_candidates, frame_sources
     if repair.frame:
         if repair.frame.asset_id != asset.id:
@@ -36,13 +37,16 @@ def repaired_image_prompt(project, asset, repair, limit, *, script="", require_f
         issues = frame_issues(frame, sources)
         if issues:
             raise ValueError("参考图片修复画面计划有冲突：" + "；".join(issues))
-        compiler = compile_variant if variant_direction else compile_frame
-        prompt, omitted = compiler(frame, limit, variant_direction)
+        if variant_direction:
+            prompt, omitted = compile_variant(frame, limit, variant_direction)
+        else:
+            prompt, omitted = compile_frame(frame, limit, revision_feedback=revision_feedback)
         return prompt, {"frame": frame.model_dump(), "variation": variant_direction,
                         **({"variant_framing": True} if variant_direction else {}),
+                        **({"revision_feedback": revision_feedback} if revision_feedback else {}),
                         "omitted_optional_fields": omitted, "scope": "text_contract",
                         "metadata_repairs": metadata_repairs}
-    if require_frame:
+    if require_frame or revision_feedback:
         raise ValueError("修复响应缺少结构化单帧计划 frame")
     revised = repair.prompt.strip()
     if expression_issues(revised) or not revised or len(revised) > limit:
@@ -52,7 +56,7 @@ def repaired_image_prompt(project, asset, repair, limit, *, script="", require_f
 
 class ImageRecoveryOperations:
     async def prepare_image_repair(self, project, asset, state, task, limit, *, model_code=None, script="",
-                                   variant_direction=""):
+                                   variant_direction="", revision_feedback=""):
         request = state.get("frame_request")
         if request is None:
             request = {"task": task, "round": 1}
@@ -71,6 +75,7 @@ class ImageRecoveryOperations:
                 try:
                     result = repaired_image_prompt(
                         project, asset, repair, limit, script=script, variant_direction=variant_direction,
+                        revision_feedback=revision_feedback,
                         require_frame="只返回包含 prompt 与 frame 字段" in request["task"]
                         and self.settings.mode != "mock")
                 except ValueError as error:
@@ -147,7 +152,7 @@ class ImageRecoveryOperations:
                     # archiving from overwriting costs and text caches.
                     revised_prompt, contract = await self.prepare_image_repair(
                         project, asset, record, repair_task, spec.max_prompt_chars, model_code=repair_model_code,
-                        variant_direction=direction)
+                        variant_direction=direction, revision_feedback=framing.get("revision_feedback", ""))
                     if revised_prompt == current_prompt.strip():
                         raise ValueError("参考图片自动适配未产生有效修改，请调整素材描述或导入参考图")
                     attempts = list(recovery.get("attempts", []))

@@ -90,6 +90,8 @@ class StageOperations:
                 base, contract = self.reference_image_prompt(asset, image_spec.max_prompt_chars)
                 if contract and fresh_record(asset.reference):
                     asset.reference["reference_contract"] = contract
+                    if asset.feedback.strip():
+                        asset.reference["revision_feedback"] = asset.feedback
                 work.append((asset, asset.reference, base, "reference:" + asset.id,
                              "生成素材：" + asset.name))
             else:
@@ -270,7 +272,17 @@ class StageOperations:
                     await run_io(self.checkpoint, job, f"第 {number} 集：正在合成编辑后的声音与字幕", stage)
                     await self.render_episode_edit(project, episode, episode.postproduction, job)
             return
-        self.validate_stage(project, stage, numbers)
+        payload = job.get("payload", {})
+        operation, shot_ids = payload.get("video_operation"), payload.get("shot_ids")
+        scoped_video = (stage == Stage.VIDEO and operation in {"generate", "retry", "check"}
+                        and shot_ids and len(shot_ids) == 1 and len(numbers) == 1
+                        and not job.get("_remake_step"))
+        if scoped_video:
+            episode, shot = self.recovery_shot(project, numbers[0], shot_ids[0])
+            if operation != "check":
+                self.validate_single_video(project, episode, shot)
+        else:
+            self.validate_stage(project, stage, numbers)
         await run_io(self.checkpoint, job, "开始 " + stage.value, stage.value)
         notes = (await run_io(self.creative_notes, project.id,
                              (job.get("payload", {}).get("script_context_at", job["created_at"])

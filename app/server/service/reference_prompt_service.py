@@ -274,7 +274,7 @@ class ReferencePromptOperations:
                 if variants:
                     validate_variant_capacity(project, item[0], frame, spec)
                 else:
-                    compile_frame(frame, spec.max_prompt_chars)
+                    compile_frame(frame, spec.max_prompt_chars, revision_feedback=asset.feedback)
             except ValueError:
                 missing.append(item)
         blocked = set()
@@ -305,7 +305,7 @@ class ReferencePromptOperations:
                                 if variants:
                                     validate_variant_capacity(project, asset, frame, spec)
                                 else:
-                                    compile_frame(frame, spec.max_prompt_chars)
+                                    compile_frame(frame, spec.max_prompt_chars, revision_feedback=asset.feedback)
                             except ValueError:
                                 pass
                             else:
@@ -379,7 +379,7 @@ class ReferencePromptOperations:
                         if variants:
                             validate_variant_capacity(project, asset, saved_frame, spec)
                         else:
-                            compile_frame(saved_frame, spec.max_prompt_chars)
+                            compile_frame(saved_frame, spec.max_prompt_chars, revision_feedback=asset.feedback)
                         asset.preparation.pop("reference_plan_issue", None)
                         continue
                     except ValueError:
@@ -393,7 +393,8 @@ class ReferencePromptOperations:
                 frame, metadata_repairs = normalize_frame_metadata(frame, sources, frame_anchor_candidates(project))
                 problems = frame_issues(frame, sources)
                 try:
-                    prompt, omitted = compile_frame(frame, spec.max_prompt_chars)
+                    prompt, omitted = compile_frame(frame, spec.max_prompt_chars,
+                                                    revision_feedback=asset.feedback if not variants else "")
                     if variants:
                         validate_variant_capacity(project, asset, frame, spec)
                     compiled[asset.id] = (prompt, omitted)
@@ -445,12 +446,16 @@ class ReferencePromptOperations:
             await run_io(self.save, project)
 
     def reference_image_prompt(self, asset, limit, variation=""):
+        if asset.reference.get("prompt"):
+            return asset.reference["prompt"], asset.reference.get("reference_contract")
         saved = asset.preparation.get("reference_frame", {})
         if saved.get("frame"):
             frame = Frame.model_validate(saved["frame"])
-            prompt, omitted = compile_frame(frame, limit, variation)
+            feedback = asset.feedback.strip() if fresh_record(asset.reference) else ""
+            prompt, omitted = compile_frame(frame, limit, variation, revision_feedback=feedback)
             return prompt, {"frame": frame.model_dump(), "variation": variation,
-                            "fingerprint": saved["fingerprint"], "omitted_optional_fields": omitted}
+                            "fingerprint": saved["fingerprint"], "omitted_optional_fields": omitted,
+                            **({"revision_feedback": feedback} if feedback else {})}
         # Old paid requests keep their original prompt and recovery identity.
         base = saved.get("prompt") or prompts.render("production/reference.md", visual=asset.visual_prompt,
                                                    invariants=asset.invariants, feedback=asset.feedback)

@@ -40,6 +40,22 @@ test("drafts and incomplete batches cannot enable video generation", () => {
   assert.match(videoPrerequisite(value, 1).reason, /尚未全部完成/);
 });
 
+test("an approved pilot only needs its own confirmed references and bound variants", () => {
+  const value = project();
+  const episode = value.episodes[0];
+  episode.storyboard_approved = true;
+  value.assets = [
+    { id: "bear", name: "熊", approved: true, reference: { status: "ready" }, variants: [] },
+    { id: "eagle", name: "鹰", approved: false, variants: [] },
+  ];
+  episode.shots[0].asset_ids = ["bear"];
+  episode.shots[1].asset_ids = ["eagle"];
+  assert.equal(productionShots(value)[0].generationBlock, null);
+  assert.match(productionShots(value)[1].generationBlock.reason, /鹰/);
+  episode.shots[0].asset_variants = { bear: 0 };
+  assert.match(productionShots(value)[0].generationBlock.reason, /熊.*变体/);
+});
+
 test("only submitted or saved videos appear in historical video actions", () => {
   const value = project();
   assert.deepEqual(historicalShots(value), []);

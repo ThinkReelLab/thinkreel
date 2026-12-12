@@ -263,11 +263,29 @@ class VideoRecoveryOperations:
 
     def generate_video(self, id, number, shot_id, key):
         project = self.project(id)
-        _, shot = self.recovery_shot(project, number, shot_id)
-        self.validate_stage(project, Stage.VIDEO, [number])
+        episode, shot = self.recovery_shot(project, number, shot_id)
+        self.validate_single_video(project, episode, shot)
         if shot.remote.get("status") in {"failed", "submitting"}:
             raise Conflict("此镜头需要确认重新生成")
         return self.queue_video_operation(project, number, shot, "generate", key)
+
+    def validate_single_video(self, project, episode, shot):
+        """Authorize a saved shot without requiring unused assets or other video requests."""
+        number = episode.script.number
+        if not project.selected_script or not episode.storyboard_approved:
+            raise ValueError(f"第 {number} 集分镜尚未确认")
+        previous = next((s for s in episode.shots if s.order == shot.order - 1), None)
+        if shot.continuity == "continue" and previous is None:
+            raise ValueError(f"镜头 {shot.order} 缺少需要承接的上一镜")
+        for aid in shot.asset_ids:
+            asset = self.asset(project, aid)
+            if not asset.approved or asset.reference.get("status") != "ready":
+                raise ValueError(f"镜头 {shot.order} 的参考素材「{asset.name}」尚未准备并确认")
+            index = shot.asset_variants.get(aid)
+            if index is not None and (index < 0 or index >= len(asset.variants)
+                                      or asset.variants[index].get("status") != "ready"):
+                raise ValueError(f"镜头 {shot.order} 的参考素材「{asset.name}」所选变体尚未准备完成")
+        self.validate_plan(project, [shot], start=shot.order, count=1, previous=previous)
 
     def recovery_shot(self, project, number, shot_id):
         episode = self.episode(project, number)
@@ -327,7 +345,7 @@ class VideoRecoveryOperations:
                     raise Conflict("同一幂等键不能提交不同任务")
                 return existing
         project = self.project(id)
-        _, shot = self.recovery_shot(project, number, shot_id)
+        episode, shot = self.recovery_shot(project, number, shot_id)
         model_id, _ = self.choose_shot_video_model(project, shot)
         self.require_reference_replacement(project, shot, model_id)
         rejected = shot.remote.get("status") == "failed" and shot.remote.get("submission_state") == "rejected"
@@ -335,7 +353,7 @@ class VideoRecoveryOperations:
         if (not shot.clip and not shot.remote.get("task_id")
                 and not rejected and not (unknown and allow_unconfirmed_retry)):
             raise Conflict("无法查询原任务，本次未重新生成；请先关联已有任务编号")
-        self.validate_stage(project, Stage.VIDEO, [number])
+        self.validate_single_video(project, episode, shot)
         options = {"allow_paid_retry": True, "previous_remote": dict(shot.remote)}
         if allow_unconfirmed_retry:
             options["allow_unconfirmed_retry"] = True

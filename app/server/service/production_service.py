@@ -376,6 +376,9 @@ class ProductionService(GenerationOperations, StageOperations, StoryboardRecover
         if any(asset.reference.get("status") != "ready" for asset in assets):
             raise ValueError("请先生成或导入可用的关键参考素材")
         pending = [asset for asset in assets if not asset.approved]
+        flagged = [asset.name for asset in pending if asset.reference.get("visual_review", {}).get("status") == "review"]
+        if flagged:
+            raise ValueError("视觉审阅发现问题的参考素材请单独处理：" + "、".join(flagged[:3]))
         for asset in pending:
             self.apply_asset_decision(project, asset, Decision(approved=True))
         if pending:
@@ -411,6 +414,10 @@ class ProductionService(GenerationOperations, StageOperations, StoryboardRecover
         if not decision.approved:
             self.check_asset_reset(asset, decision.allow_paid_retry)
             self.reset_reference_planning(project, asset, decision.allow_paid_retry)
+            if asset.reference.get("status") == "ready":
+                asset.preparation.setdefault("reference_history", []).append({
+                    "reason": "用户提交参考图修改", "reference": deepcopy(asset.reference),
+                    "variants": deepcopy(asset.variants)})
             if decision.visual_prompt is not None:
                 if not decision.visual_prompt.strip():
                     raise ValueError("请填写素材画面描述")
@@ -418,8 +425,8 @@ class ProductionService(GenerationOperations, StageOperations, StoryboardRecover
             if decision.invariants is not None:
                 asset.invariants = decision.invariants.strip()
         asset.approved = decision.approved
-        asset.feedback = decision.feedback
         if not decision.approved:
+            asset.feedback = decision.feedback
             asset.reference = {}
             asset.variants = []
         for episode in project.episodes:

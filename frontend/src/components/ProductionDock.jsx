@@ -12,7 +12,7 @@ import ProductionShots from "./ProductionShots";
 import { failureSummary, historicalShots, openHistoricalShots, referencePlanProblems } from "../productionJobs";
 import ProductionStop from "./ProductionStop";
 
-export default function ProductionDock({ snapshot, job, api, onError, onRecover, onShowStoryboard, onCancelJob }) {
+export default function ProductionDock({ snapshot, job, api, onError, onRecover, onShowStoryboard, onCancelJob, onDirection }) {
   const [expanded, setExpanded] = useState(false);
   const progress = stageProgress(snapshot.project, job, snapshot.next);
   const items = productionShots(snapshot.project, job.episode_numbers);
@@ -52,7 +52,7 @@ export default function ProductionDock({ snapshot, job, api, onError, onRecover,
     {notice && <p className="progress-wait-note" role="status">{t(notice)}</p>}
     {expanded && !!items.length && <div id="dock-shot-list" className="production-dock-panel">
       <ProductionShots project={snapshot.project} episodeNumbers={job.episode_numbers}
-        api={api} onError={onError} onRecover={onRecover} compact />
+        api={api} onError={onError} onRecover={onRecover} onDirection={onDirection} compact />
     </div>}
   </div>;
 }

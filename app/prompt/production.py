@@ -434,8 +434,9 @@ class StoryboardVisualRepair(Schema):
     patches: list[ShotVisualPatch] = Field(max_length=360, validation_alias=AliasChoices("patches", "shots"))
 
 
-def context(project):
+def context(project, *, include_source=False):
     selected = next((c for c in project.candidates if c.id == project.selected_script), None)
+    source = project.brief.source
     return json.dumps({
         "content_language": project.brief.content_language,
         "output_language": "English" if project.brief.content_language == "en" else "简体中文",
@@ -447,6 +448,9 @@ def context(project):
         "voiceover": project.brief.voiceover, "native_audio": project.brief.native_audio,
         "ambient_audio": project.brief.delivery.ambient_audio,
         "creative_direction": {"title": selected.title, "rationale": selected.rationale} if selected else None,
+        **({"original_source_excerpt": (source if len(source) <= 2400 else
+                                       source[:1800] + "\n[…]\n" + source[-600:]),
+            "original_source_truncated": len(source) > 2400} if include_source else {}),
     }, ensure_ascii=False)
 
 
@@ -498,7 +502,7 @@ def script_prompt(project, source, number=1, anchors=None, notes=None, *, option
 
 def discover_prompt(project, notes=None):
     scripts = [e.script.model_dump() for e in project.episodes]
-    return render("production/discover.md", request=context(project), scripts=json.dumps(scripts, ensure_ascii=False),
+    return render("production/discover.md", request=context(project, include_source=True), scripts=json.dumps(scripts, ensure_ascii=False),
                   notes=json.dumps(notes or [], ensure_ascii=False))
 
 
@@ -509,7 +513,7 @@ def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, vi
                "invariants": a.invariants,
                "variants": [{"index": i, "label": v.get("label")} for i, v in enumerate(a.variants)]}
               for a in project.assets]
-    result = render("production/storyboard.md", request=context(project), number=episode.script.number,
+    result = render("production/storyboard.md", request=context(project, include_source=True), number=episode.script.number,
                   script=episode.script.model_dump_json(), assets=json.dumps(assets, ensure_ascii=False),
                   count=count, start=start, end=start + batch_size - 1, duration=project.brief.shot_seconds,
                   notes=json.dumps(notes or [], ensure_ascii=False),

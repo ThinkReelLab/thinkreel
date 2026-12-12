@@ -110,10 +110,13 @@ class FrameCapacity(ValueError):
     pass
 
 
-def compile_frame(frame, limit, variation=""):
+def compile_frame(frame, limit, variation="", *, revision_feedback=""):
     """Never truncate required identity, state, setting or invariant clauses."""
     required = list(dict.fromkeys(
         s.strip().rstrip("。.") for s in [frame.subject, frame.setting, frame.state, *frame.must_keep] if s.strip()))
+    if revision_feedback.strip():
+        required.insert(0, "本次必须落实的修改（与后文冲突时以此为准）："
+                        + revision_feedback.strip().rstrip("。."))
     # Control instructions contain no story subjects, props or genre examples.
     control = "单帧、单一时刻、连续空间；无拼贴、文字、水印。"
     if variation:

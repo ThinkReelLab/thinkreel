@@ -13,6 +13,7 @@ import Messages from "./components/Messages";
 import ProductionResults from "./components/ProductionResults";
 import { qualityMessage } from "./components/QualityRecovery";
 import ProductionDock from "./components/ProductionDock";
+import ProductionStop from "./components/ProductionStop";
 import ShotRecovery from "./components/ShotRecovery";
 import ResizableWorkspace from "./components/ResizableWorkspace";
 import { currentJob } from "./productionJobs";
@@ -39,6 +40,11 @@ export default function App() {
   const scriptNotice = scriptWaitNotice(productionJob, studio.snapshot?.next);
   const hasProject = !!studio.snapshot?.project;
   const [panel, setPanel] = useState("production");
+  const editDirection = useCallback(item => {
+    const prompt = t("请调整当前项目的创作方向，以第 {0} 集镜头 {1} 为检查起点。先列出需要调整的参考素材和镜头、可保留的内容，以及适合先试做的镜头；现在只出方案，不提交生成。\n我希望改成：", [item.episode, item.shot.order]);
+    setDraft(value => `${prompt}${value ? `\n${value}` : ""}`);
+    setPanel("chat");
+  }, []);
   const [unread, setUnread] = useState(false);
   const [storyboardTarget, setStoryboardTarget] = useState(null);
   useEffect(() => setRecovery(null), [studio.snapshot?.project?.id]);
@@ -96,6 +102,8 @@ export default function App() {
         <button className="mobilemenu" aria-label={t("打开侧栏")} onClick={() => setMobile(value => !value)}>☰</button>
         {studio.snapshot?.session?.name || t("创作对话")}<span className="hint">{t("从灵感到成片")}</span>
       </div><div className="header-controls">
+        {hasProject && <ProductionStop key={studio.snapshot.project.id} projectId={studio.snapshot.project.id}
+          jobs={studio.snapshot.jobs} onCancel={studio.cancelProject} onError={onError} />}
         <select className="language-select" aria-label={t("界面语言")} value={language}
           onChange={event => setLanguage(event.target.value)}>
           <option value="zh">中文</option><option value="en">English</option>
@@ -151,7 +159,7 @@ export default function App() {
           <ProductionResults key={studio.snapshot.project.id} snapshot={studio.snapshot}
             api={studio.api} action={studio.action} updateNarration={studio.updateNarration} models={studio.models}
             updateVoice={(projectId, number, shotId, body) => studio.recoverShot(projectId, number, shotId, "voice", body)}
-            onSwitchProject={studio.switchProject} onCancelJob={studio.cancelJob}
+            onSwitchProject={studio.switchProject} onCancelJob={studio.cancelJob} onDirection={editDirection}
             onQualityEdit={(episode, shot) => {
               setDraft(t("请优化第 {0} 集镜头 {1}：{2}。", [episode.script.number, shot.order, qualityMessage(episode, shot)]));
               setPanel("chat");
@@ -163,7 +171,7 @@ export default function App() {
         {productionJob && <ProductionDock
           key={`${studio.snapshot.project.id}:${productionJob.id}`} snapshot={studio.snapshot}
           job={productionJob} api={studio.api} onError={onError} onRecover={setRecovery}
-          onShowStoryboard={showStoryboard} onCancelJob={studio.cancelJob} />}
+          onShowStoryboard={showStoryboard} onCancelJob={studio.cancelJob} onDirection={editDirection} />}
       </section>}</ResizableWorkspace>
       {recovery && <ShotRecovery key={recovery.key} item={recovery} studio={studio}
         close={() => setRecovery(null)} select={setRecovery} viewStoryboard={showStoryboard} viewProduction={showProduction} />}

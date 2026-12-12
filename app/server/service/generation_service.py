@@ -373,9 +373,13 @@ class GenerationOperations:
                 model_id, spec = self.settings.choose("image", project.brief)
                 contract = record.get("reference_contract", {})
                 if contract.get("frame"):
-                    compiler = compile_variant if contract.get("variant_framing") else compile_frame
-                    expected, _ = compiler(Frame.model_validate(contract["frame"]), spec.max_prompt_chars,
-                                                contract.get("variation", ""))
+                    frame = Frame.model_validate(contract["frame"])
+                    variation = contract.get("variation", "")
+                    if contract.get("variant_framing"):
+                        expected, _ = compile_variant(frame, spec.max_prompt_chars, variation)
+                    else:
+                        expected, _ = compile_frame(frame, spec.max_prompt_chars, variation,
+                                                    revision_feedback=contract.get("revision_feedback", ""))
                     if prompt != expected:
                         raise ValueError("图片请求与已校验画面计划不一致，尚未提交供应商")
                 if len(prompt) > spec.max_prompt_chars:

@@ -49,6 +49,8 @@ class VisualReviewOperations:
             prompt = prompts.render("production/visual_review.md",
                                     context=json.dumps(context, ensure_ascii=False),
                                     samples=json.dumps(samples, ensure_ascii=False))
+            if context.get("kind") == "reference":
+                prompt += "\n" + prompts.load("production/reference_visual_review.md")
             result = await self.text(project, prompt, VisualReview, {}, model_code=model_id, images=images)
             if [check.sample_id for check in result.checks] != [s["id"] for s in samples]:
                 raise ValueError("视觉审阅没有逐张对应真实抽帧，不能标记通过")
@@ -72,6 +74,7 @@ class VisualReviewOperations:
                 project, artifact, [{"id": asset.id, "time": None}],
                 {"kind": "reference", "name": asset.name, "type": asset.kind,
                  "visual": asset.visual_prompt, "invariants": asset.invariants,
+                 "revision_feedback": artifact.get("revision_feedback", asset.feedback),
                  "project": json.loads(prompts.context(project)), "source": project.brief.source,
                  "intended_frame": artifact.get("prompt"),
                  "contract": artifact.get("reference_contract")})

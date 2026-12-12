@@ -33,7 +33,8 @@ def register(router, service, runtime):
         return await service.recheck_dialogue(id, number, shot_id, body)
 
     @router.post("/api/projects/{id}/episodes/{number}/shots/{shot_id}/generate", status_code=202,
-                 summary="生成当前镜头", description="单镜头排队生成，已有任务查询原结果，已完成片段直接复用。")
+                 summary="生成当前镜头",
+                 description="按已确认分镜准备此镜头所用参考、视频提示词与配音，仅排队生成此镜头。")
     def generate_video(id: ResourceId, number: EpisodeNumber, shot_id: ShotId,
                        idempotency_key: IdempotencyKey):
         return service.generate_video(id, number, shot_id, idempotency_key)
@@ -220,6 +221,11 @@ def register(router, service, runtime):
     def project_jobs(id: ResourceId):
         service.project(id)
         return service.jobs(id)
+
+    @router.post("/api/projects/{id}/jobs/cancel", summary="停止当前项目制作",
+                 description="取消该项目排队和运行中的任务，保留已生成内容和供应商请求记录。")
+    def cancel_project_jobs(id: ResourceId):
+        return {"jobs": service.cancel_project_jobs(id)}
 
     @router.post(
         "/api/jobs/{id}",

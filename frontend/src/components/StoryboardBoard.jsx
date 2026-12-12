@@ -10,7 +10,7 @@ import { isActiveJob } from "../productionProgress";
 import { stageActivity } from "../stageActivity";
 import StageNotice from "./StageNotice";
 
-export default function StoryboardBoard({ snapshot, boardRef, target, confirm, busy, onVoice }) {
+export default function StoryboardBoard({ snapshot, boardRef, target, confirm, busy, onVoice, onTryShot }) {
   const { project, jobs = [], next } = snapshot;
   const [episodeNumber, setEpisodeNumber] = useState(null);
   const [selection, setSelection] = useState({});
@@ -100,6 +100,8 @@ export default function StoryboardBoard({ snapshot, boardRef, target, confirm, b
             onClick={() => confirm(number)}>{blocked ? t("确认并自动修复第 {0} 集分镜", [number]) : t("确认第 {0} 集分镜", [number])}</button>}
         </div>}
         <h4>{shot.beat}</h4>
+        {!selected.draft && episode.storyboard_approved && !shot.clip?.file && !shot.remote?.status && onTryShot &&
+          <button disabled={busy} onClick={() => onTryShot(number, shot.id)}>{t("试做此镜头")}</button>}
         {!selected.draft && project.brief.voiceover && shot.narration?.trim() && onVoice &&
           <button disabled={busy || jobs.some(isActiveJob)} onClick={() => onVoice(episode, shot)}>{t("调整本镜声音")}</button>}
         <dl className="storyboard-fields">

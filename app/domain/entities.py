@@ -117,6 +117,9 @@ class Discovery(Schema):
 
 
 class Asset(AssetSpec):
+    # The discovery model has a tighter budget than manual edits.
+    visual_prompt: str = Field(min_length=1, max_length=8000)
+    invariants: str = Field(default="", max_length=4000)
     reference: dict = Field(default_factory=dict)
     approved: bool = False
     feedback: str = ""

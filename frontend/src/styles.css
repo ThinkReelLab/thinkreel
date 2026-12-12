@@ -564,6 +564,7 @@ dialog::backdrop { background: #0009; }
 dialog h3 { margin-top: 0; font-size: 15px; font-weight: 550; } dialog p { font-size: 12px; color: var(--muted); }
 dialog input { width: 100%; background: #121418; border: 1px solid #3b4048; border-radius: 5px; padding: 10px; color: var(--text); }
 .actions { display: flex; gap: 10px; margin-top: 15px; } dialog .actions { justify-content: flex-end; }
+.shot-player > .actions { flex-wrap: wrap; }
 dialog .actions button:last-child { background: var(--accent-surface); border-color: var(--accent-border); color: #d1e5a8; }
 .shot-tile.failed:not(:disabled),.shot-tile.checking:not(:disabled) { border-color: #925347; cursor: pointer; }
 .shot-tile.failed:not(:disabled):hover,.shot-tile.checking:not(:disabled):hover { background: #3a2925; border-color: #eea292; }
@@ -663,6 +664,9 @@ button.revision-close:hover { color: var(--text); background: #ffffff0c; }
 .revision-editor textarea::placeholder { color: #777e79; }
 .revision-editor #reference-visual { min-height: 110px; margin-bottom: 18px; }
 .revision-editor #reference-invariants { min-height: 72px; margin-bottom: 18px; }
+.revision-reference-fields { margin-top: 20px; padding: 12px 0 0; border-top: 1px solid var(--line); }
+.revision-reference-fields summary { cursor: pointer; color: var(--accent-soft); font-size: 12px; }
+.reference-visual-issue { color: #f0a49c; }
 .revision-editor #reference-url { display: block; width: 100%; margin-top: 12px; padding: 12px;
   color: var(--text); background: var(--canvas); border: 1px solid var(--line); border-radius: 7px; }
 .revision-editor .revision-suggestions button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }

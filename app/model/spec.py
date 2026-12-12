@@ -95,6 +95,12 @@ class ModelSpec(Schema):
                      "video": {"seedance", "minimax-video", "wan"}, "speech": {"minimax", "qwen-tts", "cosyvoice"}}
         if self.provider not in supported[self.kind]:
             raise ValueError("模型能力与适配协议不匹配")
+        # Match the resolved endpoint and API model, not the configured catalog ID.
+        # https://api-docs.deepseek.com/guides/vision/
+        if ("supports_vision" not in self.model_fields_set and self.kind == "text"
+                and url.hostname == "api.deepseek.com"
+                and self.model in {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"}):
+            self.supports_vision = True
         if self.supports_vision and self.kind != "text":
             raise ValueError("视觉审阅能力仅用于支持图片输入的文本模型")
         if self.billing:

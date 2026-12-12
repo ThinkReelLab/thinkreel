@@ -923,13 +923,14 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                     else "production/script_recheck.md" if script_review and recheck
                     else "production/script_review.md" if script_review
                     else "production/creative_review.md")
-        prompt = prompts.render(template, request=prompts.context(project),
+        brief = prompts.context(project, include_source=True)
+        prompt = prompts.render(template, request=brief,
                                 content=json.dumps({"scope": scope, **content}, ensure_ascii=False))
         directions = content.get("confirmed", {}).get("repair_directions", [])
         if script_directions:
             legacy_content = {k: v for k, v in content.items() if k != "script_repair_directions"}
             legacy_prompt = prompts.render(
-                template, request=prompts.context(project),
+                template, request=brief,
                 content=json.dumps({"scope": scope, **legacy_content}, ensure_ascii=False))
             with text_task(review_task, review_checks=len(script_directions)):
                 has_legacy = (
