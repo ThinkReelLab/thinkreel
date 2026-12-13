@@ -103,6 +103,25 @@ class ScriptOptions(Schema):
         return self
 
 
+class ScriptOptionRevisionResult(ScriptResult):
+    """Only the targeted direction drafts, each with its first episode."""
+
+    candidates: list[ScriptCandidate] = Field(min_length=1, max_length=4)
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        schema = super().model_json_schema(*args, **kwargs)
+        schema["$defs"]["ScriptCandidate"]["properties"]["episodes"]["maxItems"] = 1
+        schema["$defs"]["EpisodeScript"]["properties"]["number"]["const"] = 1
+        return schema
+
+
+class AssetForm(Schema):
+    identity: str = Field(min_length=1, max_length=100)
+    stage: Literal["start", "transition", "target", "interrupted"]
+    silhouette: str = Field(min_length=1, max_length=220)
+
+
 class AssetSpec(Schema):
     id: str = Field(default_factory=uid)
     kind: Literal["character", "scene", "metaphor", "theme"]
@@ -110,10 +129,32 @@ class AssetSpec(Schema):
     description: str = Field(min_length=1)
     visual_prompt: str = Field(min_length=1, max_length=900)
     invariants: str = Field(min_length=1)
+    form: AssetForm | None = None
+    cast: list[str] = Field(default_factory=list, max_length=12)
 
 
 class Discovery(Schema):
     assets: list[AssetSpec] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_forms(self):
+        subjects = {asset.id for asset in self.assets if asset.kind == "character"}
+        groups = {}
+        for asset in self.assets:
+            if asset.cast and (asset.kind == "character" or len(set(asset.cast)) != len(asset.cast)
+                               or len(asset.cast) < 2 or not set(asset.cast) <= subjects):
+                raise ValueError("群像素材须按画面顺序引用至少两个不同的现有角色素材 ID")
+            if not asset.form:
+                continue
+            form = asset.form
+            stages = groups.setdefault(form.identity, {})
+            if form.stage in stages or form.silhouette.strip() in stages.values():
+                raise ValueError("同一主体各演变阶段须分别提供不同的可见轮廓")
+            stages[form.stage] = form.silhouette.strip()
+        for stages in groups.values():
+            if "start" not in stages or len({"target", "interrupted"} & stages.keys()) != 1:
+                raise ValueError("关键形态演变须分别提供起始参考和终态参考（或剧情指定的中止形态）")
+        return self
 
 
 class Asset(AssetSpec):
@@ -217,6 +258,7 @@ class Episode(Schema):
     script: EpisodeScript
     shots: list[Shot] = Field(default_factory=list)
     storyboard_draft: dict = Field(default_factory=dict)
+    storyboard_revisions: list[dict] = Field(default_factory=list)
     storyboard_approved: bool = False
     preflight: dict = Field(default_factory=dict)
     output: dict = Field(default_factory=dict)

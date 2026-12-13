@@ -204,6 +204,8 @@ class EditingOperations:
 
     def submit_episode_edit(self, id, number, request, key):
         project = self.project(id)
+        if self.unadopted_shot_revision(project, number):
+            raise Conflict("请先对照原片并采用镜头候选，再合成成片")
         payload = {"operation": "episode_edit", "episode_number": number,
                    "settings": request.model_dump(mode="json")}
         if not key or len(key) > 150:

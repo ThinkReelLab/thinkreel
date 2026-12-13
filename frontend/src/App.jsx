@@ -41,9 +41,7 @@ export default function App() {
   const hasProject = !!studio.snapshot?.project;
   const [panel, setPanel] = useState("production");
   const editDirection = useCallback(item => {
-    const prompt = t("请调整当前项目的创作方向，以第 {0} 集镜头 {1} 为检查起点。先列出需要调整的参考素材和镜头、可保留的内容，以及适合先试做的镜头；现在只出方案，不提交生成。\n我希望改成：", [item.episode, item.shot.order]);
-    setDraft(value => `${prompt}${value ? `\n${value}` : ""}`);
-    setPanel("chat");
+    setRecovery({ ...item, directionDraft: true });
   }, []);
   const [unread, setUnread] = useState(false);
   const [storyboardTarget, setStoryboardTarget] = useState(null);

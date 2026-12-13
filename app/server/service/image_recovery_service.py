@@ -27,21 +27,28 @@ class ImagePromptRepair(Schema):
 
 
 def repaired_image_prompt(project, asset, repair, limit, *, script="", require_frame=False, variant_direction="",
-                          revision_feedback=""):
+                          revision_feedback="", silhouette="", appearance=None, revision_focus=None):
     from app.server.service.reference_prompt_service import frame_anchor_candidates, frame_sources
     if repair.frame:
         if repair.frame.asset_id != asset.id:
             raise ValueError("参考图片修复计划对应了其他素材")
         sources = frame_sources(project, asset, script)
         frame, metadata_repairs = normalize_frame_metadata(repair.frame, sources, frame_anchor_candidates(project))
+        frame.appearance_revision = appearance
+        frame.revision_focus = revision_focus
+        frame.revised_silhouette = None  # The active silhouette comes from the retained contract.
+        frame.local_edit = None  # A rejected input edit continues without the input image.
         issues = frame_issues(frame, sources)
+        if revision_focus and not variant_direction and (not frame.composition.strip() or not frame.lighting.strip()):
+            issues.append("修订后的改动部位须有明确构图和照明")
         if issues:
             raise ValueError("参考图片修复画面计划有冲突：" + "；".join(issues))
         if variant_direction:
-            prompt, omitted = compile_variant(frame, limit, variant_direction)
+            prompt, omitted = compile_variant(frame, limit, variant_direction, revision_feedback=revision_feedback,
+                                              silhouette=silhouette)
         else:
-            prompt, omitted = compile_frame(frame, limit, revision_feedback=revision_feedback)
-        return prompt, {"frame": frame.model_dump(), "variation": variant_direction,
+            prompt, omitted = compile_frame(frame, limit, revision_feedback=revision_feedback, silhouette=silhouette)
+        return prompt, {"frame": frame.model_dump(exclude_none=True), "variation": variant_direction,
                         **({"variant_framing": True} if variant_direction else {}),
                         **({"revision_feedback": revision_feedback} if revision_feedback else {}),
                         "omitted_optional_fields": omitted, "scope": "text_contract",
@@ -56,7 +63,8 @@ def repaired_image_prompt(project, asset, repair, limit, *, script="", require_f
 
 class ImageRecoveryOperations:
     async def prepare_image_repair(self, project, asset, state, task, limit, *, model_code=None, script="",
-                                   variant_direction="", revision_feedback=""):
+                                   variant_direction="", revision_feedback="", silhouette="", appearance=None,
+                                   revision_focus=None):
         request = state.get("frame_request")
         if request is None:
             request = {"task": task, "round": 1}
@@ -76,6 +84,7 @@ class ImageRecoveryOperations:
                     result = repaired_image_prompt(
                         project, asset, repair, limit, script=script, variant_direction=variant_direction,
                         revision_feedback=revision_feedback,
+                        silhouette=silhouette, appearance=appearance, revision_focus=revision_focus,
                         require_frame="只返回包含 prompt 与 frame 字段" in request["task"]
                         and self.settings.mode != "mock")
                 except ValueError as error:
@@ -114,6 +123,13 @@ class ImageRecoveryOperations:
                 recovery = record.get("auto_repair") or {}
                 current_prompt = recovery.get("prompt") or record.get("prompt") or prompt
                 if record.get("status") in {"failed", "adapting"} and confirmed_image_rejection(record):
+                    if record.get("reference_contract", {}).get("cast"):
+                        raise ValueError(f"「{asset.name}」的群像参考图被供应商拒绝；已保留角色绑定，不回退到纯文字重画")
+                    if (record.get("reference_contract", {}).get("local_edit_regions")
+                            or record.get("reference_contract", {}).get("local_edit_box")):
+                        raise ValueError("局部重绘图片被供应商拒绝；请调整该素材描述或导入图片")
+                    if record.get("reference_contract", {}).get("variant_master"):
+                        raise ValueError(f"「{asset.name}」的参考图变体被图片模型拒绝；请调整主参考图后重试")
                     completed_rounds = recovery.get("round", 0)
                     if completed_rounds >= 2:
                         raise ValueError("参考图片经两轮自动适配仍未通过内容检查；已完成素材保留，请调整该素材或导入参考图")
@@ -132,7 +148,13 @@ class ImageRecoveryOperations:
                     content["sources"] = frame_sources(project, asset)
                     content["anchor_candidates"] = frame_anchor_candidates(project)
                     content["frame"] = record.get("reference_contract", {}).get("frame")
-                    framing = record.get("reference_contract", {})
+                    framing = dict(record.get("reference_contract", {}))
+                    edit_source = framing.pop("local_edit_source", None)
+                    edit_box = framing.pop("local_edit_box", None)
+                    if framing.get("variant_brief"):
+                        content["variant_brief"] = framing["variant_brief"]
+                    if framing.get("form"):
+                        content["form"] = framing["form"]
                     direction = framing.get("variation", "") if framing.get("variant_framing") else ""
                     if direction:
                         content["variant_camera"] = direction
@@ -152,11 +174,17 @@ class ImageRecoveryOperations:
                     # archiving from overwriting costs and text caches.
                     revised_prompt, contract = await self.prepare_image_repair(
                         project, asset, record, repair_task, spec.max_prompt_chars, model_code=repair_model_code,
-                        variant_direction=direction, revision_feedback=framing.get("revision_feedback", ""))
+                        variant_direction=direction, revision_feedback=framing.get("revision_feedback", ""),
+                        silhouette=framing.get("form", {}).get("silhouette", ""),
+                        appearance=(framing.get("frame") or {}).get("appearance_revision",
+                                                                   framing.get("appearance_revision")),
+                        revision_focus=(framing.get("frame") or {}).get("revision_focus"))
                     if revised_prompt == current_prompt.strip():
                         raise ValueError("参考图片自动适配未产生有效修改，请调整素材描述或导入参考图")
                     attempts = list(recovery.get("attempts", []))
-                    attempts.append({"prompt": current_prompt, "error": dict(record["error"])})
+                    attempts.append({"prompt": current_prompt, "error": dict(record["error"]),
+                                     **({"local_edit_source": edit_source} if edit_source else {}),
+                                     **({"local_edit_box": edit_box} if edit_box else {})})
                     record["auto_repair"] = {
                         "round": round_number, "prompt": revised_prompt, "attempts": attempts,
                         "original_prompt": recovery.get("original_prompt", current_prompt),
@@ -164,9 +192,11 @@ class ImageRecoveryOperations:
                     record["status"] = "repairing"
                     record.pop("error", None)
                     record["prompt"] = revised_prompt
-                    record["reference_contract"] = contract
+                    record["reference_contract"] = {**framing, **contract}
                     await run_io(self.save, project)
                     current_prompt = revised_prompt
+                    if edit_source:
+                        references = None
                 await run_io(self.checkpoint, job, asset.name + "：生成或恢复参考图片")
             try:
                 await self.image(project, record, current_prompt, purpose, references=references, state_lock=lock)

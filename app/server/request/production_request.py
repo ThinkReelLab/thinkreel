@@ -35,11 +35,8 @@ class VideoReference(ImportReference):
     reference_key: str | None = Field(default=None, min_length=1, max_length=250)
 
 
-class ReferenceOptimization(ApiRequest):
-    allow_paid_retry: bool = False
-    resume_video: bool = True
-    restore_style: bool = False
-    reference_key: str | None = Field(default=None, min_length=1, max_length=250)
+class ReferenceOptimization(domain.ReferenceOptimization, ApiRequest):
+    pass
 
 
 class NarrationUpdate(domain.NarrationUpdate, ApiRequest):
@@ -64,6 +61,10 @@ class CheckVideo(domain.CheckVideo, ApiRequest):
 
 class Retry(domain.Retry, ApiRequest):
     pass
+
+
+class MontagePlanRequest(ApiRequest):
+    direction: str = Field(default="", max_length=4000)
 
 
 class SelectScript(domain.SelectScript, ApiRequest):

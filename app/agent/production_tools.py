@@ -7,10 +7,13 @@ Production tools access only the current session project; the DeepAgents runtime
 and events.
 """
 import asyncio
+import re
 from typing import Literal
 from langchain_core.tools import tool
 from pydantic import ValidationError
 from app.domain import Brief, Decision, DialogueReview, NarrationUpdate, EpisodeNarrationUpdate, NarrationVoiceUpdate, PostProcess, ScriptRevision, Stage, Submit, uid
+from app.domain.commands import ReferenceOptimization
+from app.domain.editing import EditGeneration, EpisodeEdit
 from app.agent.postproduction_intent import is_audio_edit
 from app.server.service.async_io import run_io
 from app.server.service.brief_service import resolve_brief
@@ -55,6 +58,239 @@ def production_tools(runtime, session_id):
                               "修改声音用 inspect_narration_voices 和 configure_narration_voice；"
                               "修改文本用 update_episode_narration，再提交 edit 重新合成；"
                               "不能新建项目或重新生成剧本。"}
+
+    async def latest_input():
+        messages = await sessions.get_session_messages(session_id)
+        return next((m["content"].get("user_input", "") for m in reversed(messages)
+                     if m["role"] == "user"), "")
+
+    async def paid_change_confirmed(confirmed):
+        text = await latest_input()
+        if not confirmed or re.search(
+            r"不(?:确认|同意|接受|授权)|(?:不要|先别)(?:执行|提交|重做|重试|扣费|确认)|"
+            r"(?:do not|don't)\s+(?:confirm|approve|authorize|proceed|retry|remake|charge)|not yet", text, re.I
+        ):
+            return False
+        # The agent cannot supply consent on the user's behalf.
+        return bool(re.search(r"确认|同意|接受|授权|\bconfirm\b|\bapprove\b|\bauthorize\b|\baccept\b", text, re.I))
+
+    def find_asset(project, label):
+        label = label.strip()
+        exact = next((a for a in project.assets if a.id == label), None)
+        if exact:
+            return exact
+        matches = [a for a in project.assets if a.name.casefold() == label.casefold()]
+        if len(matches) != 1:
+            raise ValueError("未能唯一定位参考素材，请核对素材名称")
+        return matches[0]
+
+    def find_shot(project, number, order):
+        shot = next((s for s in service.episode(project, number).shots if s.order == order), None)
+        if not shot:
+            raise ValueError("指定的镜头编号不存在或重复")
+        return shot
+
+    @tool
+    async def edit_production(
+        operation: Literal["reference", "import_reference", "variant_rebuild", "variant_apply",
+                           "variant_resume", "storyboard", "video_prompt", "video_generate",
+                           "video_check", "video_retry", "video_remake", "shot_reference",
+                           "optimize_shot_reference", "assets_confirm", "reference_accept", "cast_refresh",
+                           "reference_review_repair"],
+        feedback: str = "", asset: str = "", episode_number: int | None = None,
+        shot_orders: list[int] | None = None, variant_number: int | None = None,
+        independent_variant: bool = False,
+        candidate_job_id: str = "", url: str = "", reference_key: str | None = None,
+        model_id: str | None = None, resolution: str | None = None,
+        ambient_audio: bool | None = None, confirmed: bool = False,
+        asset_ids: list[str] | None = None,
+        montage_stages: list[str] | None = None,
+    ):
+        """在当前项目实际执行素材、分镜、提示词与视频修改。先 inspect_project 确定名称、集号、镜头编号和状态。
+        reference 按 feedback 修改单项参考图；import_reference 用已提供的公共 HTTPS URL。
+        reference_accept 用于用户明确认可已预览的单张当前图（包括有自动审阅意见的图），
+        传 asset 与从当前图记录读取的 reference_key（优先 sha256，其次 file 或 url）。
+        人工确认群像时，reference_key 使用 inspect_project 返回的对应 cast_confirmation_keys 值。
+        cast_refresh 在用户明确要求更新已过期的群像时使用，传群像 asset 名称或 ID。
+        reference_review_repair 按最新视觉检查自动修复一张未确认的主图；可能计费，需用户明确同意。
+        variant_rebuild / variant_apply / variant_resume 使用界面从 1 开始的 variant_number；
+        修复面部、体型等与主图不一致时，保持 independent_variant=false，直接以主图重做；
+        仅当用户明确要求独立造型或不同状态时，才设置 independent_variant=true 并填写完整 feedback。
+        后两者传实际 candidate_job_id；仅采用指定镜头时同时传集号和 shot_orders。
+        storyboard 按 feedback 修改指定镜头，留空 shot_orders 表示修改整集；不自动确认。
+        video_prompt 修改已确认、未生成镜头的执行提示词；不生成视频。
+        video_generate、video_check、video_retry、shot_reference、optimize_shot_reference 一次只操作一镜。
+        video_remake 重做一个已生成镜头或整集，保留原作品、生成新版本；feedback 仅用于画面修改。
+        有单镜画面修改要求时，默认由系统选拍法和运镜并生成候选，不要求用户描述技术方案。
+        明确要求逐个形态快速硬切且背景一起快变时，video_remake 可传 3–12 个 montage_stages，
+        每项为「主体形态 | 背景变化」，仅限一个有原片的镜头。先确认阶段清单、每个阶段有一次图片生成费用，
+        再传 confirmed=true。此拍法沿用原片声音，不传 ambient_audio。
+        paid retry、视频重做、变体重做、自动修复被拒图需用户在当前消息明确确认可能产生费用；
+        confirmed 只可引用真实用户同意。确认全部或多项参考图用 assets_confirm 和明确的 asset_ids。
+        """
+        orders = shot_orders or []
+        feedback = feedback.strip()
+        if len(feedback) > 4000:
+            raise ValueError("制作修改要求不能超过 4000 字")
+        if montage_stages and operation != "video_remake":
+            raise ValueError("蒙太奇阶段仅用于重做已生成镜头")
+        async with project_lock:
+            id = await project_id()
+            project = await run_io(service.project, id)
+            key = uid()
+            if operation in {"storyboard", "video_prompt"}:
+                if episode_number is None:
+                    return {"submitted": False, "notice": "请指定要修改的分集。"}
+                return await run_io(service.submit_shot_revision, id, episode_number, orders, feedback, key,
+                                    prompt_only=operation == "video_prompt")
+            if operation == "assets_confirm":
+                if not await paid_change_confirmed(confirmed):
+                    return {"submitted": False, "notice": "请先获得用户对所列参考素材的明确确认。"}
+                _, count = await run_io(service.confirm_assets, id, asset_ids or [])
+                return {"project_id": id, "confirmed_count": count}
+            if operation == "reference_accept":
+                if not reference_key or not await paid_change_confirmed(confirmed):
+                    return {"submitted": False, "notice": "请确认用户接受的是当前图片版本。"}
+                target = find_asset(project, asset)
+                await run_io(service.decide_asset, id, target.id,
+                             Decision(approved=True, expected_reference=reference_key))
+                return {"project_id": id, "asset_id": target.id, "approved": True}
+            if operation == "cast_refresh":
+                target = find_asset(project, asset)
+                return await run_io(service.refresh_cast_reference, id, target.id, key)
+            if operation == "reference_review_repair":
+                if not await paid_change_confirmed(confirmed):
+                    return {"submitted": False, "notice": "自动修复可能产生一张图片及复检的模型费用，请先确认。"}
+                target = find_asset(project, asset)
+                current = target.reference
+                return await run_io(service.repair_reference_review, id, target.id, key,
+                                    expected_reference=current.get("sha256") or current.get("file"))
+            if operation in {"reference", "import_reference", "variant_rebuild", "variant_apply", "variant_resume"}:
+                target = find_asset(project, asset)
+                if operation in {"reference", "import_reference"}:
+                    if any(e.shots for e in project.episodes) and not await paid_change_confirmed(confirmed):
+                        return {"status": "storyboard_reset_confirmation_required", "submitted": False,
+                                "notice": "更换关键参考图会使现有分镜需重新制作，请先让用户确认。"
+                                          "仅改变单个镜头时优先修订它的素材绑定或替换被拒参考。"}
+                    if operation == "import_reference":
+                        await service.import_reference(id, target.id, url, False)
+                        return {"project_id": id, "notice": "参考图已导入，等待确认。"}
+                    if not feedback:
+                        raise ValueError("请填写参考图的修改要求")
+                    _, job = await run_io(service.revise_reference, id, target.id,
+                        Decision(approved=False, feedback=feedback), key)
+                    return job
+                if variant_number is None or not 1 <= variant_number <= project.brief.variants_per_asset:
+                    raise ValueError("请指定有效的变体编号")
+                index = variant_number - 1
+                if operation == "variant_rebuild":
+                    if not await paid_change_confirmed(confirmed):
+                        return {"status": "confirmation_required", "submitted": False,
+                                "notice": "请确认生成这一张变体候选可能产生模型费用。"}
+                    return await run_io(service.submit, id, Submit(stage=Stage.VARIANTS, asset_ids=[target.id],
+                                    variant_index=index, variant_brief=(feedback or None) if independent_variant else None), key)
+                if not candidate_job_id:
+                    raise ValueError("请先定位保存的变体候选")
+                if operation == "variant_resume":
+                    return await run_io(service.resume_variant, id, target.id, index, candidate_job_id)
+                if not await paid_change_confirmed(confirmed):
+                    return {"status": "confirmation_required", "submitted": False,
+                            "notice": "请明确确认要采用此变体。"}
+                if orders and episode_number is None:
+                    raise ValueError("指定变体使用镜头时请注明集号")
+                ids = [find_shot(project, episode_number, order).id for order in orders] if orders else None
+                await run_io(service.apply_variant, id, target.id, index, candidate_job_id, shot_ids=ids)
+                return {"project_id": id, "notice": "已采用新版变体，可查看原图。"}
+            if episode_number is None or len(orders) > 1 or (operation != "video_remake" and not orders):
+                return {"submitted": False, "notice": "请明确分集和单个镜头；重做整集时只填写集号。"}
+            shot = find_shot(project, episode_number, orders[0]) if orders else None
+            if operation == "video_check":
+                await service.check_video(id, episode_number, shot.id)
+                current = await run_io(service.project, id)
+                shot = find_shot(current, episode_number, orders[0])
+                return {"project_id": id, "has_clip": bool(shot.clip), "remote_status": shot.remote.get("status")}
+            if operation == "shot_reference":
+                await service.replace_video_reference(id, episode_number, shot.id, url, reference_key)
+                return {"project_id": id, "notice": "已替换本镜参考图，原任务和其他镜头保留。"}
+            if operation == "video_generate":
+                return await run_io(service.generate_video, id, episode_number, shot.id, key)
+            if not await paid_change_confirmed(confirmed):
+                return {"status": "confirmation_required", "submitted": False,
+                        "notice": "请确认本次操作范围、保留的内容，以及可能产生模型费用。"}
+            if operation == "video_retry":
+                return await run_io(service.retry_video, id, episode_number, shot.id, True, key)
+            if operation == "optimize_shot_reference":
+                return await run_io(service.optimize_video_reference, id, episode_number, shot.id,
+                                    ReferenceOptimization(allow_paid_retry=True, reference_key=reference_key,
+                                                          resume_video=False), key)
+            session = await sessions.get_session(session_id)
+            selected_model, _ = service.settings.choose("video", project.brief)
+            version, job = await run_io(service.remake_video, id, [episode_number], shot.id if shot else "",
+                model_id or selected_model, resolution or project.brief.resolution, key, session,
+                ambient_audio=ambient_audio, visual_direction=feedback, montage=montage_stages or (),
+                auto_direction=bool(shot and feedback and not montage_stages and ambient_audio is None))
+            return {**job, "project_id": version.id, "previous_project_id": id}
+
+    @tool
+    async def edit_episode_output(
+        episode_number: int, operation: Literal["generate", "apply", "mix"],
+        feedback: str = "", target: Literal["voice", "subtitles", "both"] = "both",
+        text_model: str | None = None, speech_model: str | None = None, voice_id: str | None = None,
+        source_audio: Literal["existing", "original", "mute"] | None = None, source_volume: float | None = None,
+        tracks: list[dict] | None = None, subtitles: Literal["custom", "none"] | None = None,
+        bilingual: bool | None = None, cues: list[dict] | None = None, generation_job_id: str = "",
+        confirmed: bool = False,
+    ):
+        """改成片的混音、已上传背景音乐和字幕时间轴，不重生成视频。
+        generate 按 feedback 生成配音/字幕预览，target 指定范围，使用当前配置或真实模型编号；
+        apply 在用户明确确认后采用已完成的 generation_job_id；原成片保留。
+        mix 直接保存明确的修改，未提供字段保留。tracks 是完整替换列表，每项使用已上传或已归档
+        的 file、start、end、volume 等；cues 为 start/end/text。仅改音量不要重置 tracks 或 cues。
+        用户要求字幕重新撰写或重新划分时间时，用 generate(target="subtitles")，不要虚构时间轴。
+        """
+        async with project_lock:
+            id = await project_id()
+            project = await run_io(service.project, id)
+            episode = service.episode(project, episode_number)
+            key = uid()
+            base = dict(episode.postproduction or {
+                "bilingual": project.brief.delivery.subtitles == "bilingual",
+                "subtitles": "none" if project.brief.delivery.subtitles == "none" else "custom",
+                "cues": episode.output.get("subtitle_cues", []),
+            })
+            if operation == "generate":
+                request = EditGeneration(requirements=feedback, target=target,
+                    text_model=text_model or service.settings.choose("text", project.brief)[0],
+                    speech_model=(speech_model or service.settings.choose("speech", project.brief)[0])
+                    if target != "subtitles" else None, voice_id=voice_id if target != "subtitles" else None,
+                    bilingual=base.get("bilingual", False) if bilingual is None else bilingual)
+                return await run_io(service.submit_edit_generation, id, episode_number, request, key)
+            if operation == "apply":
+                if not await paid_change_confirmed(confirmed):
+                    return {"submitted": False, "notice": "请先确认采用这份配音或字幕草稿。"}
+                job = await run_io(service.storage.get, "jobs", generation_job_id)
+                output = job.get("output") or {}
+                if (job["project_id"] != id or job["status"] != "succeeded"
+                        or job.get("payload", {}).get("operation") != "edit_generation"
+                        or job["episode_numbers"] != [episode_number] or not output.get("target")):
+                    raise ValueError("未找到此分集已完成的配音或字幕草稿")
+                base["generation_job_id"] = generation_job_id
+                if output["target"] in {"voice", "both"}:
+                    old_generated = {t.get("file") for t in base.get("tracks", [])
+                                     if t.get("name", "").startswith("生成配音 ")}
+                    base["tracks"] = [t for t in base.get("tracks", []) if t.get("file") not in old_generated] + output["tracks"]
+                    base["source_audio"] = "original" if base.get("source_audio", "existing") == "existing" else base["source_audio"]
+                if output["target"] in {"subtitles", "both"}:
+                    base.update(cues=output["cues"], subtitles="custom", bilingual=output.get("bilingual", False))
+            changes = {k: v for k, v in {"source_audio": source_audio, "source_volume": source_volume,
+                "tracks": tracks, "subtitles": subtitles, "bilingual": bilingual, "cues": cues}.items() if v is not None}
+            if operation == "mix" and not changes:
+                return {"submitted": False, "notice": "请说明要保存的音轨、音量或字幕调整。"}
+            base.update(changes)
+            if base.get("subtitles") == "none":
+                base["cues"] = []
+            return await run_io(service.submit_episode_edit, id, episode_number,
+                                EpisodeEdit.model_validate(base), key)
 
     @tool
     async def internet_search(query: str, max_results: int = 5,
@@ -200,9 +436,15 @@ def production_tools(runtime, session_id):
 
     @tool
     async def submit_production(stage: str = "auto", episode_numbers: list[int] | None = None,
-                                reexport: bool = False):
+                                reexport: bool = False, new_script_version: bool = False,
+                                direction: str = ""):
         """提交制作阶段或选定集数。修复已有成片的字幕排版时用 stage=edit、reexport=true，
         复用已有片段和有效配音，完成后替换成片。script/auto 若策略已改变，自动停止旧任务并切换新版本。
+        明确要求基于当前项目创建剧本新版本时，用 stage=script、new_script_version=true，
+        direction 传完整改稿要求。已明确一个方向时，直接 stage=script、direction=用户定稿方向；
+        没有完整稿则直接按该方向写完整稿，已有已选完整稿则原地修订（下游保护仍适用）。
+        明确创建新版本时，此操作在同一会话复制当前制作配置、保留原项目和旧任务，
+        在新项目保存方向并只提交剧本。无须先调用 create_project，也不能用于普通续做。
         同策略的完整剧本返回 already_complete，不提交空任务。后台任务提交后按返回状态汇报并结束本轮。
 
         Submit a production stage or selected episodes. For subtitle layout fixes in an existing film,
@@ -211,13 +453,56 @@ def production_tools(runtime, session_id):
         under the same strategy returns already_complete without submitting an empty task. Report the
         returned background status and end the turn.
         """
-        request = Submit(stage=stage, episode_numbers=episode_numbers or [],
-                         reexport=True if reexport else None)
+        direction = direction.strip()
+        if len(direction) > 4000:
+            raise ValueError("剧本方向请控制在 4000 字以内")
+        # A version request always creates a script-only job. Agents can omit
+        # stage (default auto) or supply an episode number for a single episode.
+        request = (Submit(stage=Stage.SCRIPT) if new_script_version or direction else
+                   Submit(stage=stage, episode_numbers=episode_numbers or [],
+                          reexport=True if reexport else None))
         async with project_lock:
+            if new_script_version:
+                scope = project_scope.get()
+                if scope is not None and (previous := scope.get("script_version_submission")):
+                    return {**previous, "submitted": False, "notice": "本轮剧本新版本已提交，请查看进度。"}
+                session = await sessions.get_session(session_id)
+                source_id = session["project_id"]
+                if not source_id:
+                    return {"status": "source_required", "submitted": False,
+                            "notice": "当前会话没有可复制的项目，请先选中来源项目。"}
+                project = await run_io(service.new_script_version, source_id, direction=direction.strip())
+                result = await run_io(service.submit_script_direction, project.id, direction, uid()) \
+                    if direction else await run_io(service.submit, project.id, request, uid())
+                response = {**result, "submitted": True, "switched": True, "previous_project_id": source_id}
+                if scope is not None:
+                    scope["script_version_submission"] = response
+                await sessions.update_session(session_id, project_id=project.id,
+                                              **runtime.session_projects.project_options(project))
+                return response
+            scope = project_scope.get() or {}
+            if scope.get("target") == "new":
+                session = await sessions.get_session(session_id)
+                if session["project_id"] == scope.get("initial_project_id"):
+                    return {"status": "project_required", "submitted": False,
+                            "notice": "尚未创建新项目。若要基于当前项目创建剧本新版本，请使用 "
+                                      "stage=script、new_script_version=true 并附改稿要求；"
+                                      "若是独立新题材，先创建该题材项目再提交。"}
             id = await project_id()
             if request.stage in {Stage.SCRIPT, Stage.AUTO}:
                 if blocked := await guard_audio_edit():
                     return blocked
+            if direction:
+                project = await run_io(service.project, id)
+                if project.selected_script:
+                    if not service.can_revise_selected_script(project):
+                        return {"status": "script_version_required", "submitted": False,
+                                "notice": "已有下游产物；请确认是否另存剧本新版本。"}
+                    job = await run_io(service.revise_script, id, ScriptRevision(
+                        candidate_id=project.selected_script, feedback=direction), uid())
+                else:
+                    job = await run_io(service.submit_script_direction, id, direction, uid())
+                return {**job, "submitted": True, "switched": False}
             previous_id = None
             cancelled = []
             if request.stage in {Stage.SCRIPT, Stage.AUTO} and service.script_strategy_changed(id):
@@ -265,9 +550,15 @@ def production_tools(runtime, session_id):
                                 allow_paid_retry, uid())
 
     @tool
-    async def revise_script(candidate_id: str, feedback: str, episode_numbers: list[int] | None = None):
-        """按用户明确提出的修改要求修订指定候选剧本；先 inspect_project 获取候选 ID。
-        默认调整全部集数，也可指定集数。保留其他方案及上一版；提交后结束本轮，等待用户阅读并选择。
+    async def revise_script(feedback: str, candidate_id: str = "", episode_numbers: list[int] | None = None,
+                            all_options: bool = False):
+        """按用户的自然语言要求修订当前项目的初稿方向或完整剧本。
+        初稿阶段修改某个方向的标题、说明或首集样稿，传 inspect_project 返回的 script_options 中对应的 ID；
+        用户要求把三个方向一起优化或重写时，传 all_options=true，省略 candidate_id 和 episode_numbers。
+        初稿改完仍可继续比较和选择。feedback 保留用户明确指定的标题原文、修改内容和不变要求。
+        修改完整稿时，省略 candidate_id 使用当前选中的稿件。
+        已选但还没开始做素材或分镜的剧本仍能在原项目重写，保留上一版，且不启动下游生成。
+        默认调整全部集数。若结果要求新版本且用户没有授权复制项目，先说明原因，不要自动切换或重试。
 
         Revise a candidate script according to the user's explicit request; obtain candidate IDs with
         inspect_project first. Revise all episodes by default or specify episodes. Retain other
@@ -276,8 +567,26 @@ def production_tools(runtime, session_id):
         """
         if blocked := await guard_audio_edit():
             return blocked
-        return service.revise_script(await project_id(), ScriptRevision(
-            candidate_id=candidate_id, feedback=feedback, episode_numbers=episode_numbers or []), uid())
+        async with project_lock:
+            id = await project_id()
+            project = await run_io(service.project, id)
+            if all_options or (not project.selected_script and project.script_options):
+                if not all_options and not candidate_id:
+                    return {"status": "direction_required", "submitted": False,
+                            "notice": "请选择要修改的方向，或说明要同时调整三个方向。"}
+                return await run_io(service.revise_script, id, ScriptRevision(
+                    candidate_id=candidate_id, feedback=feedback, episode_numbers=episode_numbers or [],
+                    all_options=all_options), uid())
+            target = candidate_id or project.selected_script or (project.candidates[0].id
+                         if len(project.candidates) == 1 else "")
+            if not target:
+                return {"status": "script_required", "submitted": False,
+                        "notice": "请指定要重写的剧本；当前尚未选中一份完整剧本。"}
+            if project.selected_script and not service.can_revise_selected_script(project):
+                return {"status": "script_version_required", "submitted": False,
+                        "notice": "已有参考素材或分镜等下游内容。请确认是否另存剧本新版本，原项目会保留。"}
+            return await run_io(service.revise_script, id, ScriptRevision(
+                candidate_id=target, feedback=feedback, episode_numbers=episode_numbers or []), uid())
 
     @tool
     async def confirm_production(action: str, target_id: str, approved: bool = True, feedback: str = "",
@@ -292,10 +601,12 @@ def production_tools(runtime, session_id):
         accepts potentially duplicate charges.
         """
         id = await project_id()
-        latest = next((m for m in reversed(await sessions.get_session_messages(session_id))
-                       if m["role"] == "user"), None)
-        user_input = latest["content"].get("user_input", "") if latest else ""
-        if not any(word in user_input for word in ("确认", "选择", "同意", "通过", "不满意", "修改", "拒绝")):
+        user_input = await latest_input()
+        pattern = (r"确认|选择|选[这第它那]|就用|同意|通过|\b(confirm|choose|select|approve|accept)\b"
+                   if approved else r"不满意|修改|拒绝|重写|调整|\b(revise|reject|change|rewrite)\b")
+        if not re.search(pattern, user_input, re.I):
+            raise ValueError("请先取得用户明确确认；可使用对话里的确认按钮")
+        if approved and re.search(r"不确认|先别确认|不要确认|不同意|不通过|\b(?:don't|do not)\s+approve", user_input, re.I):
             raise ValueError("请先取得用户明确确认；可使用对话里的确认按钮")
         if action == "script":
             if not approved:
@@ -309,6 +620,9 @@ def production_tools(runtime, session_id):
                         "message": ("已选中方向，后台仅精修这一稿，验收后才可继续制作"
                                     if job else "已恢复进度，请先处理该初稿待恢复的文本请求")}
         elif action == "asset":
+            if not approved:
+                return await edit_production.ainvoke(
+                    {"operation": "reference", "asset": target_id, "feedback": feedback})
             project = service.decide_asset(id, target_id, Decision(approved=approved, feedback=feedback,
                 visual_prompt=visual_prompt, invariants=invariants, allow_paid_retry=allow_paid_retry))
         elif action == "storyboard":
@@ -317,7 +631,7 @@ def production_tools(runtime, session_id):
                 return {"project_id": project.id, "revision": project.revision,
                         "confirmed": job is None, "job_id": job["id"] if job else None,
                         "message": "自动修复通过后确认" if job else "分镜已确认"}
-            project = service.decide_storyboard(id, int(target_id), Decision(approved=approved, feedback=feedback))
+            return await run_io(service.submit_shot_revision, id, int(target_id), [], feedback, uid())
         else:
             raise ValueError("未知确认类型")
         return {"project_id": project.id, "revision": project.revision, "confirmed": approved}
@@ -363,25 +677,34 @@ def production_tools(runtime, session_id):
                 "notice": "旁白文本已保存；请提交 edit 重新配音合成，已有视频片段保留。"}
 
     @tool
-    async def inspect_narration_voices():
+    async def inspect_narration_voices(episode_number: int | None = None, shot_order: int | None = None):
         """查看原项目的配音配置、已配置音色与语速/音调/音量/风格指令能力。
         自然语言改声音时先调用；只能选实际返回的音色编号，不能虚构音色或保证试听效果。
         List configured narration voices and supported controls before changing the current voice.
         """
-        return service.narration_voices(await project_id())
+        id = await project_id()
+        if (episode_number is None) != (shot_order is None):
+            raise ValueError("查看单镜声音时请同时指定分集和镜头")
+        if episode_number is not None:
+            project = await run_io(service.project, id)
+            shot = find_shot(project, episode_number, shot_order)
+            return await run_io(service.narration_voices, id, episode_number, shot.id)
+        return await run_io(service.narration_voices, id)
 
     @tool
     async def configure_narration_voice(voice_id: str | None = None, model_code: str | None = None,
                                         speed: float | None = None, pitch: int | None = None,
                                         vol: float | None = None, instructions: str | None = None,
-                                        regenerate: bool = False, preserve_original_audio: bool | None = None):
+                                        regenerate: bool = False, preserve_original_audio: bool | None = None,
+                                        episode_number: int | None = None, shot_order: int | None = None):
         """在原项目修改旁白声音，保留台词、视频和修改前成片。先 inspect_narration_voices。
         自然语言“低沉一些”可降低 pitch（半音），慢一点可降低 speed（0.5–2，1为正常）。
         vol 是线性音量；instructions 仅用于返回支持风格指令的模型。
         默认保留镜头音乐与环境声。只有用户明确要求去掉原音/背景音乐时，
         preserve_original_audio=False；恢复原音设 True。仅改混音不重生成配音。
         不保证降调能实现沙哑质感。用户明确要求重新配音时 regenerate=True；
-        已有配音会按需清除，结果待核实的提交不可覆盖。配置是全项目旁白设置。
+        已有配音会按需清除，结果待核实的提交不可覆盖。同时传 episode_number 和 shot_order 只改这一镜配音；
+        省略两者是全项目旁白设置，不能用来替代单镜修改。
         保存后必须 submit_production(stage="edit", reexport=True, episode_numbers=[目标集])，
         补齐配音并合成，不能 create_project 或重写剧本。配置保存不代表已导出。
         Change narration voice settings within the current project, then submit edit to reexport.
@@ -392,7 +715,16 @@ def production_tools(runtime, session_id):
             "preserve_original_audio": preserve_original_audio}.items() if value is not None}
         body = NarrationVoiceUpdate(**values, regenerate=regenerate)
         async with project_lock:
-            project = service.configure_narration_voice(await project_id(), body)
+            id = await project_id()
+            if (episode_number is None) != (shot_order is None):
+                raise ValueError("修改单镜声音时请同时指定分集和镜头")
+            if episode_number is not None:
+                project = await run_io(service.project, id)
+                shot = find_shot(project, episode_number, shot_order)
+                await run_io(service.configure_shot_voice, id, episode_number, shot.id, body)
+                return {"project_id": id, "episode_number": episode_number, "shot_order": shot_order,
+                        "notice": "本镜声音设置已保存，原视频与台词保留；如本集已完成视频，请重新合成本集。"}
+            project = await run_io(service.configure_narration_voice, id, body)
             await sessions.update_session(session_id, voice_id=project.brief.voice_id,
                 model_overrides=project.brief.model_overrides)
         return {**service.narration_voices(project.id),
@@ -494,6 +826,6 @@ def production_tools(runtime, session_id):
         return render(f"production/{templates[kind]}.md", request=request,
                       context=json.dumps(context, ensure_ascii=False))
 
-    return [list_session_projects, switch_session_project, create_project, update_project, inspect_project, cancel_production, submit_production, recover_production_text, confirm_production, revise_script,
+    return [list_session_projects, switch_session_project, create_project, update_project, inspect_project, cancel_production, submit_production, recover_production_text, confirm_production, revise_script, edit_production, edit_episode_output,
             update_narration, update_episode_narration, inspect_narration_voices, configure_narration_voice, recheck_native_dialogue, postprocess_media, remember_preference, recall_memory, save_production_note, read_production_notes,
             production_guidance, internet_search]

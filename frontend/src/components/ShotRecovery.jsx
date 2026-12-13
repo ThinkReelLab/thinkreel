@@ -22,7 +22,7 @@ export default function ShotRecovery({ item, studio, close, select, viewStoryboa
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [retryJobId, setRetryJobId] = useState(null);
-  const [remaking, setRemaking] = useState(false);
+  const [remaking, setRemaking] = useState(item.directionDraft ? (item.batchDraft ? "batch" : "direction") : "");
   const [referenceUrl, setReferenceUrl] = useState("");
   const [referenceKey, setReferenceKey] = useState("");
   const [optimizeConsent, setOptimizeConsent] = useState(false);
@@ -31,6 +31,8 @@ export default function ShotRecovery({ item, studio, close, select, viewStoryboa
   const [optimizationFeedback, setOptimizationFeedback] = useState("");
   const [optimizationFailure, setOptimizationFailure] = useState("");
   const project = studio.snapshot?.project;
+  const remake = project?.video_remake;
+  const pendingCandidate = (remake?.comparison_clip || remake?.comparison_clips) && !remake.adopted_at;
   const items = productionShots(project);
   const history = items.filter(value => !item.scopeKeys || item.scopeKeys.includes(value.key));
   const current = items.find(value => value.key === item.key);
@@ -101,9 +103,11 @@ export default function ShotRecovery({ item, studio, close, select, viewStoryboa
     : !confirmed ? t("请先勾选下方确认项，再重试此镜头。") : "");
   const choose = value => select({ ...value, scopeKeys: item.scopeKeys });
   useEffect(() => {
-    dialog.current.showModal();
-    return () => dialog.current?.close();
-  }, []);
+    if (remaking) return;
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, [remaking]);
   async function run(operation) {
     if (submitting.current) return;
     if (!["check", "reference", "optimize-reference"].includes(operation) && generationBlock) {
@@ -157,6 +161,12 @@ export default function ShotRecovery({ item, studio, close, select, viewStoryboa
     }
     finally { submitting.current = false; setWorking(""); }
   }
+  const episode = project.episodes.find(value => value.script.number === item.episode);
+  if (remaking) return <VideoRemakeDialog key={remaking} item={{
+    episode, shot, direction: remaking !== "repeat", batch: remaking === "batch",
+  }} project={project} models={studio.models} session={studio.snapshot.session} busy={studio.busy} active={active}
+    close={() => item.directionDraft ? close() : setRemaking("")}
+    onSubmitted={close} action={studio.action} />;
   return <dialog className="shot-recovery" ref={dialog}
     aria-labelledby="recovery-title" onCancel={event => {
       if (working) event.preventDefault(); else close();
@@ -251,16 +261,15 @@ export default function ShotRecovery({ item, studio, close, select, viewStoryboa
       <button disabled={disabled || active || !/^(https:\/\/|asset:\/\/asset-[A-Za-z0-9-]{1,150}$)/i.test(referenceUrl.trim())}
         onClick={() => run("reference")}>{working === "reference" ? t("正在导入…") : t("导入并替换此镜头参考图")}</button>
     </div>}
-    {current?.playable && <button disabled={disabled || active} onClick={() => setRemaking(true)}>
-      {t("按当前模型重做片段")}</button>}
-    {remaking && <VideoRemakeDialog item={{
-      episode: project.episodes.find(value => value.script.number === item.episode), shot,
-    }} project={project} models={studio.models} session={studio.snapshot.session} busy={studio.busy}
-      close={() => setRemaking(false)} action={async (...args) => {
-        const result = await studio.action(...args);
-        if (result?.ok) close();
-        return result;
-      }} />}
+    {!pendingCandidate && (current?.playable || ["generating", "downloading"].includes(current?.state)) &&
+      <div className="actions">
+        <button className="continue" disabled={disabled} onClick={() => setRemaking("direction")}>
+          {t("修改这一镜")}</button>
+        {episode.shots.filter(value => value.clip?.file).length > 1 &&
+          <button disabled={disabled} onClick={() => setRemaking("batch")}>{t("批量修改拍法")}</button>}
+        {current?.playable && <button disabled={disabled || active} onClick={() => setRemaking("repeat")}>
+          {t("按当前模型重做片段")}</button>}
+      </div>}
     {pending && !generationBlock && <>
       {!queued && <p className="shot-list-note">{t("自动准备本镜提示词和所需配音；不会提交其他镜头。")}</p>}
       <button className="continue" disabled={disabled || !!queued || referenceBlocked} onClick={() => run("generate")}>

@@ -5,7 +5,7 @@
 import re
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.domain.values import Schema
 
@@ -33,6 +33,52 @@ class Frame(Schema):
     style: str = Field(default="", max_length=200)
     must_keep: list[str] = Field(default_factory=list, max_length=8)
     evidence: list[Evidence] = Field(min_length=1, max_length=8)
+    # None identifies a pre-revision contract; an empty string explicitly means frame-only.
+    appearance_revision: str | None = Field(default=None, max_length=600)
+    revision_focus: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"\S")
+    revised_silhouette: str | None = Field(default=None, min_length=1, max_length=220, pattern=r"\S")
+    render_subject: str | None = Field(default=None, min_length=1, max_length=320, pattern=r"\S")
+    local_edit: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"\S")
+
+
+class EditBox(Schema):
+    """Localized edit region in thousandths of the displayed image."""
+    left: int = Field(ge=0, le=999)
+    top: int = Field(ge=0, le=999)
+    right: int = Field(ge=1, le=1000)
+    bottom: int = Field(ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def local_region(self):
+        w, h = self.right - self.left, self.bottom - self.top
+        if min(w, h) < 25 or w * h > 250_000:
+            raise ValueError("遮罩必须覆盖一处明确的局部区域")
+        return self
+
+    def ffmpeg_box(self):
+        w, h = self.right - self.left, self.bottom - self.top
+        return (f"drawbox=x=iw*{self.left}/1000:y=ih*{self.top}/1000:"
+                f"w=iw*{w}/1000:h=ih*{h}/1000:c=gray:t=fill")
+
+    def ffmpeg_crop(self):
+        w, h = self.right - self.left, self.bottom - self.top
+        return f"crop=iw*{w}/1000:ih*{h}/1000:iw*{self.left}/1000:ih*{self.top}/1000"
+
+
+class EditLocalization(Schema):
+    region: EditBox | None = None
+    regions: list[EditBox] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def bounded_regions(self):
+        if self.region and self.regions:
+            raise ValueError("只允许一种遮罩坐标格式")
+        if sum((b.right - b.left) * (b.bottom - b.top) for b in self.regions) > 250_000:
+            raise ValueError("局部遮罩总面积不得超过全图四分之一")
+        return self
+
+    def boxes(self):
+        return [self.region] if self.region else self.regions
 
 
 MULTI_FRAME = re.compile(
@@ -103,6 +149,10 @@ def frame_issues(frame, sources):
         issues.extend(expression_issues(getattr(frame, name)))
     for detail in frame.must_keep:
         issues.extend(expression_issues(detail))
+    for detail in (frame.revision_focus, frame.revised_silhouette, frame.appearance_revision,
+                   frame.render_subject, frame.local_edit):
+        if detail:
+            issues.extend(expression_issues(detail))
     return list(dict.fromkeys(issues))
 
 
@@ -110,22 +160,58 @@ class FrameCapacity(ValueError):
     pass
 
 
-def compile_frame(frame, limit, variation="", *, revision_feedback=""):
+def revision_clause(feedback):
+    text = feedback.strip().rstrip("。.").strip()
+    return "本次必须落实的修改（与后文冲突时以此为准）：" + text + "。" if text else ""
+
+
+def compile_reference_edit(frame, limit, *, masked=False):
+    """Describe the new pixels; keep legacy appearance and narrative metadata out of the edit."""
+    if not frame.local_edit or not frame.revision_focus:
+        raise ValueError("局部改图缺少明确的可见修改目标")
+    target = frame.local_edit.strip().rstrip("。.")
+    instruction = ("填满输入图的灰色区域并重建对应结构，灰块是待填区域，成图中不能保留标记。重建内容："
+                   if masked else "在输入的单张图上只重绘指定部位：")
+    prompt = (f"{instruction}{target}。"
+              "保留该部位之外的主体、姿势、服装、环境、画幅及构图；局部边缘、材质和光线自然衔接。"
+              "输出同一时刻的一张完整画面。")
+    if len(prompt) > limit:
+        raise FrameCapacity("局部改图的目标超出图片模型限制")
+    return prompt
+
+
+def compile_frame(frame, limit, variation="", *, revision_feedback="", silhouette=""):
     """Never truncate required identity, state, setting or invariant clauses."""
     required = list(dict.fromkeys(
-        s.strip().rstrip("。.") for s in [frame.subject, frame.setting, frame.state, *frame.must_keep] if s.strip()))
-    if revision_feedback.strip():
-        required.insert(0, "本次必须落实的修改（与后文冲突时以此为准）："
-                        + revision_feedback.strip().rstrip("。."))
+        s.strip().rstrip("。.") for s in
+        [frame.render_subject or frame.subject, frame.setting, frame.state, *frame.must_keep] if s.strip()))
+    silhouette = frame.revised_silhouette or silhouette
+    if silhouette:
+        required.insert(0, "当前单帧必须清楚呈现的完整轮廓：" + silhouette.rstrip("。."))
+    if frame.revision_focus:
+        # The original feedback remains in the receipt for review. Send its visual result,
+        # without repeating the rejected appearance from conversational negatives.
+        required.insert(0, "画面优先呈现：" + frame.revision_focus.strip().rstrip("。."))
+        if frame.appearance_revision and not frame.render_subject:
+            required.insert(1, frame.appearance_revision.strip().rstrip("。."))
+    else:
+        instructions = "；".join(dict.fromkeys(filter(None, (revision_feedback.strip(), frame.appearance_revision))))
+        if priority := revision_clause(instructions):
+            required.insert(0, priority[:-1])
     # Control instructions contain no story subjects, props or genre examples.
     control = "单帧、单一时刻、连续空间；无拼贴、文字、水印。"
     if variation:
         required.append("取景：" + variation + "；保持主体、状态与空间关系")
+    # For a revision these fields are how the changed feature becomes visible.
+    framing = ("composition", "lighting") if frame.revision_focus else ()
+    required.extend(value for name in framing if (value := getattr(frame, name).strip().rstrip("。.").strip()))
     required.append(control)
     if len("。".join(required)) > limit:
         raise FrameCapacity("主体、场所、状态与固定特征超出图片模型限制，需要精简画面计划")
     selected, omitted = [], []
     for name in ("composition", "lighting", "style"):
+        if name in framing:
+            continue
         value = getattr(frame, name).strip().rstrip("。.")
         if not value:
             continue
@@ -136,16 +222,19 @@ def compile_frame(frame, limit, variation="", *, revision_feedback=""):
     return "。".join([*required[:-1], *selected, control]), omitted
 
 
-def compile_variant(frame, limit, variation):
+def compile_variant(frame, limit, variation, *, revision_feedback="", silhouette=""):
     """Reframe the same instant. The master composition is never a variant input."""
-    body = frame.model_copy(update={"composition": ""})
+    body = frame.model_copy(update={"composition": "", "appearance_revision": None, "revision_focus": None})
     # Legacy frames sometimes put camera directives into otherwise physical fields.
     # Keep the entity or action in mixed clauses; remove only the screen placement.
     for name in ("subject", "setting", "state", "lighting", "style"):
         setattr(body, name, physical_details(getattr(frame, name)))
     body.must_keep = [value for detail in frame.must_keep if (value := physical_details(detail))]
-    base, omitted = compile_frame(body, limit - len(variation) - 1)
-    return variation.rstrip("。") + "。" + base, ["composition", *omitted]
+    camera = variation.rstrip("。") + "。"
+    priority = ("同一主体在这一阶段的外形：" + revision_feedback.rstrip("。.") + "。"
+                if frame.revision_focus and revision_feedback else revision_clause(revision_feedback))
+    base, omitted = compile_frame(body, limit - len(camera) - len(priority), silhouette=silhouette)
+    return priority + camera + base, ["composition", *omitted]
 
 
 def physical_details(text):

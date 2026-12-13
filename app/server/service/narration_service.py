@@ -18,6 +18,7 @@ from app.domain.narration import (
 )
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
+from app.server.service.reference_service import StoryboardReferencePending
 from app.server.service.storyboard_capability_service import ReferenceCapabilityError
 from app.server.service.video_recovery_service import REFERENCE_REPLACEMENT_REQUIRED
 from app.utils.public_errors import DEFAULT_MESSAGE, public_error
@@ -304,17 +305,31 @@ class NarrationOperations:
         continue after rechecks pass.
         """
         job = {**job, "_quality_structural_repair": True}
+        replaced_references = set()
+        reference_waits = {}
         for number in numbers:
             episode = self.episode(project, number)
             self.require_narration_text_results(project, episode, episode.shots, allow_completed=True)
             targets = [s for s in episode.shots if not s.clip and not s.remote]
             await self.recover_reference_quality_patch(project, episode, targets, job)
-            await self.recover_quality_gate(project, episode, targets, job)
-            self.require_quality_text_results(project, episode, targets)
+            try:
+                if await self.recover_quality_gate(project, episode, targets, job):
+                    replaced_references.add(number)
+            except StoryboardReferencePending as error:
+                reference_waits[number] = error
+            self.require_quality_text_results(project, episode, targets, allow_stalled_shots=True)
         batch_done = []
         for number in numbers:
+            if number in reference_waits:
+                continue  # Video preflight still processes independent shots in this episode.
             episode = self.episode(project, number)
-            targets = [s for s in episode.shots if not s.clip and not s.remote]
+            stalled = self.quality_stalled_shot_ids(project, episode)
+            targets = [s for s in episode.shots if not s.clip and not s.remote and s.id not in stalled]
+            if (number in replaced_references
+                    or episode.storyboard_draft.get("quality_optimization", {}).get("status") == "reference_recheck"):
+                recheck = self.storyboard_quality_pending(project, episode, targets)
+                if recheck:
+                    await self.production_preflight(project, job, [(episode, recheck)], strict=False)
             blocked = set(await self.check_preflight_references(project, episode, targets, job))
             targets = [s for s in targets if s.id not in blocked]
             needs_preflight_repair = any(s.preflight.get("status") == "blocked"
@@ -346,8 +361,12 @@ class NarrationOperations:
                     await self.prepare_shot_video_model(project, shot, job)
             await run_io(self.save, project)
             if needs_preflight_repair:
-                await self.optimize_episode_preflight(project, episode, job, shot_ids=[s.id for s in targets])
-                batch_done.append(number)
+                try:
+                    await self.optimize_episode_preflight(project, episode, job, shot_ids=[s.id for s in targets])
+                except StoryboardReferencePending as error:
+                    reference_waits[number] = error
+                else:
+                    batch_done.append(number)
             else:
                 await self.repair_narration_timing(project, episode, targets, job)
                 self.require_narration_repairs_ready(targets)
@@ -361,6 +380,9 @@ class NarrationOperations:
                             "_quality_batch_done": batch_done})
         latest = await run_io(self.project, project.id)
         self.require_quality_recovery_finished(latest, job, numbers)
+        for number, error in reference_waits.items():
+            if any(self.storyboard_reference_repairs(latest, shot) for shot in self.episode(latest, number).shots):
+                raise error
 
     def require_quality_recovery_finished(self, project, job, numbers, shot_ids=None):
         """未收敛回队自动继续；达到上限明确失败，不能伪装制作完成。
@@ -378,8 +400,9 @@ class NarrationOperations:
             reference_blocked |= any(s.preflight.get("reference_block") for s in blocked)
             targets = [s for s in blocked if not s.preflight.get("reference_block")]
             stalled = self.quality_stalled_shot_ids(project, episode)
-            if any(s.id in stalled for s in targets):
-                errors.append(self.quality_pause_message(state))
+            if stalled_shot := next((s for s in targets if s.id in stalled), None):
+                errors.append(stalled_shot.preflight.get("optimization", {}).get("message")
+                              or self.quality_pause_message(state))
             elif targets and state.get("status") == "paused" and state.get("job_id") == job["id"]:
                 if state.get("rounds", 0) >= self.QUALITY_REPAIR_TOTAL_ROUNDS:
                     errors.append("自动优化达到本任务轮数上限，未通过的镜头和修复依据已保存；任务尚未完成")

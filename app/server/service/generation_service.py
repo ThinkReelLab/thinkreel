@@ -28,7 +28,7 @@ from app.model.providers.image_error import image_error_kind
 from app.model.text_tasks import current_text_task, text_task_spec, SCRIPT_REVIEW_TASKS, compatible_review_profile
 from app.model.provenance import account_signature, original_image_provenance
 from app.domain.narration import generated_audio
-from app.domain.frame import Frame, compile_frame, compile_variant
+from app.domain.frame import EditLocalization, Frame, compile_frame, compile_reference_edit, compile_variant
 from app.utils.public_errors import log_failure, public_error
 from app.server.service.budget_service import price_snapshot, settle
 from app.server.service.storyboard_recovery_service import (
@@ -42,9 +42,9 @@ logger = logging.getLogger(__name__)
 
 class GenerationOperations:
     @staticmethod
-    def retain_options_receipt(project, key, schema):
-        """Archive a normalized options receipt in the existing externalizable result slot."""
-        if schema.__name__ != "ScriptOptions":
+    def retain_normalized_receipt(project, key, schema):
+        """Archive the exact response before replacing it with a normalized result."""
+        if schema.__name__ not in {"ScriptOptions", "VisualReview", "CastReview"}:
             return
         cache = project.text_cache[key]
         if cache["status"] not in {"invalid", "received"}:
@@ -56,7 +56,8 @@ class GenerationOperations:
             receipt_key = "receipt:" + key
             project.text_cache.setdefault(receipt_key, {
                 "status": "superseded", "schema": schema.__name__, "model": cache["model"],
-                "original_key": key, "reason": "local_options_normalization",
+                "original_key": key, "reason": ("local_options_normalization" if schema.__name__ == "ScriptOptions"
+                                                else "local_visual_normalization"),
                 "result": dict(saved), "usage": cache.get("usage", {})})
             cache["original_response_key"] = receipt_key
 
@@ -67,8 +68,14 @@ class GenerationOperations:
             raise TextSubmissionUnconfirmed("文本调用结果待核实，避免重复付费；核实后显式允许付费重试")
         if cache["status"] in {"invalid", "received"}:
             saved = cache["result"]
-            result = validate_text_output(saved["output"], schema, cache.get("usage"), saved.get("finish_reason"))
-            self.retain_options_receipt(project, key, schema)
+            try:
+                result = validate_text_output(saved["output"], schema, cache.get("usage"), saved.get("finish_reason"))
+            except TextOutputError:
+                if cache["status"] == "received" and schema.__name__ in {"VisualReview", "CastReview"}:
+                    cache["status"] = "invalid"
+                    await run_io(self.save, project)
+                raise
+            self.retain_normalized_receipt(project, key, schema)
             settle(project, cache.get("billing"), cache.get("usage"))
             cache.update(status="ready", result=result.model_dump())
             await run_io(self.save, project)
@@ -130,24 +137,36 @@ class GenerationOperations:
         return {"entry_index": len(project.ledger) - 1,
                 **price_snapshot(spec, project.brief.resolution, with_audio)}
 
-    async def text(self, project, prompt, schema, mock_value, *, model_code=None, images=None):
+    async def text(self, project, prompt, schema, mock_value, *, model_code=None, images=None,
+                   retry_invalid_media_with_model=False):
+        storyboard = storyboard_request.get()
+        if not images and storyboard_replay_pending(project, storyboard):
+            # Replay only the exact pre-directing request already authorized.
+            key = storyboard["recovery"]["input_key"]
+            if saved := project.text_cache.get(key):
+                earlier = prompts.without_visual_design(prompt)
+                if (earlier != prompt and hashlib.sha256((earlier + schema.__name__).encode()).hexdigest()
+                        == saved.get("input_key", key)):
+                    prompt = earlier
         media_scope = None
         if images:
+            brief = project.brief.model_copy(deep=True)
+            if model_code is not None:
+                brief.model_overrides["text"] = model_code
+            vision_id, vision_spec = self.settings.choose("text", brief)
             media_scope = hashlib.sha256(json.dumps({
                 "prompt": prompt, "schema": schema.__name__,
                 "images": [hashlib.sha256(image.encode()).hexdigest() for image in images]},
                 sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             unresolved = next((key for key, cache in project.text_cache.items()
                                if cache.get("media_scope") == media_scope
-                               and cache["status"] in {"submitting", "invalid", "received"}), None)
+                               and (cache["status"] in {"submitting", "received"}
+                                    or cache["status"] == "invalid" and (
+                                        not retry_invalid_media_with_model or cache["model"] == vision_id))), None)
             if unresolved:
                 return await self.cached_text_result(project, unresolved, schema)
             # Media and model identity belong to the paid request identity. Never reuse
             # a text-only verdict, or submit an unknown media request twice.
-            brief = project.brief.model_copy(deep=True)
-            if model_code is not None:
-                brief.model_overrides["text"] = model_code
-            vision_id, vision_spec = self.settings.choose("text", brief)
             if not vision_spec.supports_vision:
                 raise ValueError("当前文本模型未配置图片输入能力")
             identity = json.dumps({
@@ -161,7 +180,7 @@ class GenerationOperations:
             brief = project.brief.model_copy(deep=True)
             brief.model_overrides["text"] = model_code
             model_id, spec = self.settings.choose("text", brief)
-        if not images and (schema.__name__ in {"ScriptResult", "ShotPlan"}
+        if not images and (schema.__name__ in {"ScriptResult", "ScriptOptionRevisionResult", "ShotPlan"}
                            or current_text_task.get() in {"script", *SCRIPT_REVIEW_TASKS}):
             model_id, original_spec = self.settings.choose("text", project.brief)
             spec, profile = text_task_spec(original_spec, schema)
@@ -205,7 +224,6 @@ class GenerationOperations:
                 if alias_key in project.text_cache:
                     key, cache = alias_key, project.text_cache[alias_key]
                     break
-        storyboard = storyboard_request.get()
         if storyboard_replay_pending(project, storyboard):
             if cache and key == storyboard["recovery"]["input_key"]:
                 if spec is None:
@@ -247,7 +265,7 @@ class GenerationOperations:
         metadata.update(schema=schema.__name__, submitted_at=now())
         if storyboard and "start" in storyboard:
             metadata["storyboard_scope"] = {k: v for k, v in storyboard.items() if k != "recovery"}
-        if ((schema.__name__ == "ScriptOptions"
+        if (schema.__name__ != "ScriptOptionRevisionResult" and (schema.__name__ == "ScriptOptions"
              or profile and profile.get("task") in {"script", "script_options", *SCRIPT_REVIEW_TASKS})
                 and (project.script_draft.get("candidates")
                      or project.script_draft.get("operation") in {"options", "expand"})):
@@ -324,7 +342,7 @@ class GenerationOperations:
             finally:
                 response_sink.reset(token)
         settle(project, billing, usage)
-        self.retain_options_receipt(project, key, schema)
+        self.retain_normalized_receipt(project, key, schema)
         receipt_key = project.text_cache[key].get("original_response_key")
         project.text_cache[key] = {"status": "ready", "model": model_id,
                                    "result": result.model_dump(), "usage": usage, **metadata,
@@ -372,14 +390,41 @@ class GenerationOperations:
             if not record.get("url"):
                 model_id, spec = self.settings.choose("image", project.brief)
                 contract = record.get("reference_contract", {})
-                if contract.get("frame"):
+                if contract.get("cast"):
+                    if self.settings.mode != "mock" and (spec.provider != "seedream" or not references):
+                        raise ValueError("群像缺少完整的角色原图对照板，尚未提交供应商")
+                elif correction := contract.get("visual_correction"):
+                    from app.server.service.reference_visual_repair import visual_correction_prompt
+                    if correction.get("source") and (spec.provider != "seedream"
+                                                     or not spec.max_reference_images or not references):
+                        raise ValueError("自动修图缺少原图，尚未提交供应商")
+                    if prompt != visual_correction_prompt(correction, spec.max_prompt_chars):
+                        raise ValueError("自动修图请求与已保存的修复要求不一致")
+                elif contract.get("variant_master"):
+                    from app.server.service.reference_prompt_service import compile_master_variant
+                    if self.settings.mode != "mock" and not references:
+                        raise ValueError("变体缺少主参考图，尚未提交供应商")
+                    if prompt != compile_master_variant(contract["variation"], spec.max_prompt_chars,
+                                                        identity_lock=contract.get("variant_identity_lock", False)):
+                        raise ValueError("变体提示与已校验的参考图取景要求不一致")
+                elif contract.get("frame"):
                     frame = Frame.model_validate(contract["frame"])
                     variation = contract.get("variation", "")
-                    if contract.get("variant_framing"):
-                        expected, _ = compile_variant(frame, spec.max_prompt_chars, variation)
+                    silhouette = (contract.get("form") or {}).get("silhouette", "")
+                    if contract.get("local_edit_source"):
+                        if spec.provider != "seedream" or not spec.max_reference_images or not references:
+                            raise ValueError("局部改图缺少所选图片模型可用的原图，尚未提交供应商")
+                        localization = EditLocalization(region=contract.get("local_edit_box"),
+                                                        regions=contract.get("local_edit_regions") or [])
+                        expected = compile_reference_edit(frame, spec.max_prompt_chars, masked=bool(localization.boxes()))
+                    elif contract.get("variant_framing"):
+                        expected, _ = compile_variant(frame, spec.max_prompt_chars, variation,
+                                                      revision_feedback=contract.get("revision_feedback", ""),
+                                                      silhouette=silhouette)
                     else:
                         expected, _ = compile_frame(frame, spec.max_prompt_chars, variation,
-                                                    revision_feedback=contract.get("revision_feedback", ""))
+                                                    revision_feedback=contract.get("revision_feedback", ""),
+                                                    silhouette=silhouette)
                     if prompt != expected:
                         raise ValueError("图片请求与已校验画面计划不一致，尚未提交供应商")
                 if len(prompt) > spec.max_prompt_chars:
@@ -396,7 +441,8 @@ class GenerationOperations:
                 submit = True
         if submit:
             try:
-                url = await Provider(spec).image(prompt, project.brief.ratio, references=references,
+                ratio = (record.get("reference_contract") or {}).get("cast_ratio") or project.brief.ratio
+                url = await Provider(spec).image(prompt, ratio, references=references,
                                                  image_size=project.brief.image_size)
             except Exception as error:
                 fields = getattr(error, "diagnostic_fields", {})

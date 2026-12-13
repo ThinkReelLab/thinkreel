@@ -6,9 +6,43 @@
 import { t } from "../i18n.js";
 
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { downloadFile } from "../api/client";
 
-export function MediaPreview({ artifact, api, kind, onError }) {
+function ImagePreview({ url, name, onError }) {
+  const dialog = useRef(null);
+  const trigger = useRef(null);
+  const [open, setOpen] = useState(false);
+  const close = () => dialog.current.close();
+  return <>
+    <button ref={trigger} type="button" className="image-preview-trigger" aria-haspopup="dialog"
+      aria-label={t("放大查看：{0}", [name])} onClick={() => {
+        dialog.current.showModal();
+        setOpen(true);
+      }}>
+      <img src={url} alt={name} onError={onError} />
+      <span className="image-preview-affordance" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4" />
+        </svg>
+        {t("放大查看")}
+      </span>
+    </button>
+    {createPortal(<dialog ref={dialog} className="image-lightbox" aria-label={t("图片大图预览")}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}
+      onClose={() => {
+        setOpen(false);
+        trigger.current?.focus({ preventScroll: true });
+      }}>
+      <button type="button" className="image-lightbox-close" autoFocus onClick={close}>
+        <span aria-hidden="true">×</span>{t("关闭大图")}
+      </button>
+      {open && <img src={url} alt={name} onClick={close} onError={onError} />}
+    </dialog>, document.body)}
+  </>;
+}
+
+export function MediaPreview({ artifact, api, kind, name, onError }) {
   const file = typeof artifact === "string" ? artifact : artifact?.file || artifact?.filename;
   const [source, setSource] = useState(null);
   const [error, setError] = useState("");
@@ -50,7 +84,8 @@ export function MediaPreview({ artifact, api, kind, onError }) {
     {error ? <div className="error">{t(error)} <button type="button" onClick={() => setAttempt(n => n + 1)}>{t("重试预览")}</button></div>
       : !source ? <span className="muted working-status" role="status">
         <i className="reference-spinner" aria-hidden="true" />{t("正在读取素材…")}</span>
-      : type === "image" ? <img src={source.url} alt={artifact?.name || t("制作素材")} onError={failed} />
+      : type === "image" ? <ImagePreview key={file} url={source.url}
+        name={name || artifact?.name || t("制作素材")} onError={failed} />
       : type === "video" ? <video ref={media} src={source.url} controls preload="metadata"
         onError={failed} onLoadedMetadata={loaded} />
       : type === "audio" ? <audio ref={media} src={source.url} controls preload="metadata"

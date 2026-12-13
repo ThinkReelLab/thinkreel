@@ -12,14 +12,14 @@ from app.domain.entities import (
     Asset, Shot, ShotPlan, Episode, Project, SpeechLine,
 )
 from app.domain.commands import (
-    Submit, Decision, SelectScript, ScriptRevision, Recovery, Cue, PostProcess, Retry,
+    Submit, Decision, ReferenceOptimization, SelectScript, ScriptRevision, Recovery, Cue, PostProcess, Retry,
     ImportReference, BudgetUpdate, NarrationUpdate, EpisodeNarrationUpdate, NarrationVoiceUpdate, CheckVideo, DialogueReview,
 )
 
 __all__ = [
     "Schema", "Stage", "uid", "Brief", "EpisodeScript", "ScriptCandidate",
     "ScriptResult", "AssetSpec", "Discovery", "Asset", "Shot", "ShotPlan",
-    "Episode", "Project", "Submit", "Decision", "SelectScript", "Recovery",
+    "Episode", "Project", "Submit", "Decision", "ReferenceOptimization", "SelectScript", "Recovery",
     "Cue", "PostProcess", "Retry", "ImportReference", "BudgetUpdate", "NarrationUpdate", "CheckVideo",
     "SpeechLine", "DialogueReview", "ScriptRevision", "EpisodeNarrationUpdate", "NarrationVoiceUpdate",
 ]

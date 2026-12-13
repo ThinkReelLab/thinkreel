@@ -69,15 +69,21 @@ class ChatAction(Schema):
     invariants: str | None = Field(default=None, max_length=4000)
     allow_paid_retry: bool = False
     reference_url: str | None = Field(default=None, max_length=4000)
+    expected_reference: str | None = Field(default=None, max_length=4000)
     episode_numbers: list[int] = Field(default_factory=list)
     request_id: str = Field(default_factory=uid, pattern=r"^[a-zA-Z0-9_-]{1,100}$")
     asset_ids: list[str] = Field(default_factory=list, max_length=100,
                                  description="批量确认的参考素材 ID；仅用于 assets_confirm")
     variant_index: int | None = Field(default=None, ge=0)
     candidate_job_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,100}$")
+    variant_shot_ids: list[str] | None = Field(default=None, max_length=100)
     video_model_id: str | None = Field(default=None, min_length=1, max_length=200)
     video_resolution: str | None = Field(default=None, min_length=1, max_length=40)
     video_ambient_audio: bool | None = None
+    video_shot_ids: list[str] = Field(default_factory=list, max_length=100)
+    video_shot_notes: dict[str, str] = Field(default_factory=dict, max_length=100)
+    video_montage: list[str] = Field(default_factory=list, max_length=12)
+    video_auto_direction: bool = False
 
     @model_validator(mode="after")
     def validate_batch_confirmation(self):
@@ -96,14 +102,32 @@ class ChatAction(Schema):
                 raise ValueError("请选择具体素材和变体；继续或替换时须指定候选图")
         elif self.variant_index is not None or self.candidate_job_id is not None:
             raise ValueError("变体参数仅用于重做或替换变体")
+        if self.variant_shot_ids is not None and self.action != "variant_apply":
+            raise ValueError("镜头选择仅用于采用候选图")
         if self.action == "video_remake":
             if (not self.allow_paid_retry or not self.video_model_id or not self.video_resolution
                     or not self.episode_numbers or len(self.episode_numbers) > 100
                     or any(n < 1 for n in self.episode_numbers)
                     or len(set(self.episode_numbers)) != len(self.episode_numbers)
-                    or self.target_id and len(self.episode_numbers) != 1):
+                    or self.target_id and len(self.episode_numbers) != 1
+                    or self.feedback.strip() and not (self.target_id or self.video_shot_ids)):
                 raise ValueError("重做需要确认费用、明确视频模型和分辨率，并指定有效分集")
+            if self.video_shot_ids and (self.target_id or len(self.episode_numbers) != 1
+                    or len(self.video_shot_ids) < 2 or not self.feedback.strip()
+                    or len(set(self.video_shot_ids)) != len(self.video_shot_ids)
+                    or any(not value.strip() for value in self.video_shot_ids)):
+                raise ValueError("批量修改须选择同一集至少两个不同的镜头并填写共用拍法")
+            if (self.video_shot_notes.keys() - set(self.video_shot_ids)
+                    or any(len(note) > 1000 for note in self.video_shot_notes.values())):
+                raise ValueError("单镜补充只能用于选中的镜头，且每镜不得超过 1000 字")
+            if self.video_montage and (not self.target_id or self.video_shot_ids or not self.feedback.strip()
+                                       or self.video_ambient_audio is not None):
+                raise ValueError("分段蒙太奇只处理一个已保存的镜头，并沿用原片声音")
+            if self.video_auto_direction and (not self.target_id or self.video_shot_ids or self.video_montage
+                                              or self.video_ambient_audio is not None):
+                raise ValueError("自动重做只接受一个已保存的镜头和可选的画面要求")
         elif (self.video_model_id is not None or self.video_resolution is not None
-              or self.video_ambient_audio is not None):
+              or self.video_ambient_audio is not None or self.video_shot_ids or self.video_shot_notes
+              or self.video_montage or self.video_auto_direction):
             raise ValueError("重做模型参数仅适用于 video_remake")
         return self

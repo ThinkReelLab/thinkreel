@@ -11,15 +11,18 @@ import math
 import base64
 import mimetypes
 
+from app.domain.asset_visuals import shot_asset_image
 from app.domain.narration import AUDIO_TOLERANCE_SECONDS, estimate_narration, narration_cue, voice_window, needs_voice
 from app.domain.errors import Pending
 from app.model.providers.factory import create_provider as Provider
 from app.model.providers.video_error import video_rejection_kind
 from app.model.provenance import trusted_portrait_output, original_url_available
 from app.server.service.async_io import run_io
+from app.server.service.continuous_motion import motion_target
 from app.utils.time import now
 from app.server.service.speech_beat_service import ensure_speech_beats, canonical_video_prompt
 from app.server.service.storyboard_capability_service import ReferenceCapabilityError
+from app.server.service.reference_service import StoryboardReferencePending
 from app.server.service.video_recovery_service import REFERENCE_REPLACEMENT_REQUIRED
 
 
@@ -63,8 +66,7 @@ class ProductionPreflightOperations:
             urls, ids = await self.video_references(project, shot, model_id=model_id, submission=submission,
                                                    check_rejection=submission)
         else:
-            references = [self.asset(project, aid).variants[shot.asset_variants[aid]]
-                          if aid in shot.asset_variants else self.asset(project, aid).reference
+            references = [shot_asset_image(self.asset(project, aid), shot.asset_variants.get(aid))
                           for aid in shot.asset_ids]
             urls = [url for ref in references if (url := await run_io(self.media.remote_url, ref))]
             if self.settings.mode == "real" and not urls:
@@ -88,6 +90,11 @@ class ProductionPreflightOperations:
             urls = [url]
         prompt = shot.video_prompt if prompt is None else prompt
         prompt = self.compile_speech_prompt(project, shot, spec, prompt)
+        if ((validate_references or submission) and spec.reference_mode == "reference_images"
+                and shot.id in project.video_remake.get("continuous_shots", ())):
+            target = motion_target(project, shot)
+            if target and target.id in ids:
+                prompt = f"参考图{ids.index(target.id) + 1}只约束终态角色造型，不限定背景、机位或定格。\n" + prompt
         if spec.provider == "wan" and spec.reference_mode == "reference_images":
             mapping = "；".join(f"{provider.reference_label(i)}对应{self.asset(project, aid).name}"
                                for i, aid in enumerate(ids, 1))
@@ -167,7 +174,7 @@ class ProductionPreflightOperations:
             if spec.provider == "wan" and spec.reference_mode == "reference_images" and asset.kind == "character":
                 continue
             index = shot.asset_variants.get(asset.id)
-            record = asset.variants[index] if index is not None else asset.reference
+            record = shot_asset_image(asset, index)
             if not any(record == saved for _, saved in records):
                 records.append((asset.id, record))
         selected = []
@@ -266,6 +273,12 @@ class ProductionPreflightOperations:
 
     async def production_preflight(self, project, job, selections, strict=True):
         """Check all selected episodes before submission; existing video queries bypass preflight."""
+        remake = project.video_remake
+        authored = remake.get("selection", {}).get("shot_plan")
+        authored_id = remake.get("selection", {}).get("shot_id") if authored else None
+        if any(any(getattr(shot, field) != value for field, value in authored.items())
+               for _, targets in selections for shot in targets if shot.id == authored_id):
+            raise ValueError("指定镜头的候选分镜已改变，请先恢复确认的画面和运镜")
         eligible, errors = [], []
         for episode, targets in selections:
             blocked = set(await self.check_preflight_references(project, episode, targets, job))
@@ -276,12 +289,34 @@ class ProductionPreflightOperations:
             eligible.append((episode, [shot for shot in targets if shot.id not in blocked]))
         selections = eligible
         # Check every selected episode before the first paid review or audio call.
+        recoverable = []
         for episode, targets in selections:
             self.require_narration_text_results(project, episode, targets)
             await self.recover_reference_quality_patch(project, episode, targets, job)
-            await self.recover_quality_gate(project, episode, targets, job)
+            try:
+                await self.recover_quality_gate(project, episode, targets, job)
+            except StoryboardReferencePending as error:
+                blocked = [shot for shot in targets if self.storyboard_reference_repairs(project, shot)]
+                if strict or not blocked:
+                    raise
+                errors.extend(f"第 {episode.script.number} 集镜头 {shot.order}：{error}" for shot in blocked)
+                blocked_ids = {shot.id for shot in blocked}
+                targets = [shot for shot in targets if shot.id not in blocked_ids]
+            if not strict and job.get("stage") == "video":
+                # Resolve existing recoveries above, then park only unchanged stalled
+                # shots. Siblings still need to run their own first preflight.
+                stalled = self.quality_stalled_shot_ids(project, episode)
+                for shot in targets:
+                    if shot.id in stalled and shot.preflight.get("status") == "blocked":
+                        shot.preflight["stall_fingerprint"] = self.quality_stall_fingerprint(project, episode, shot)
+                errors.extend(f"第 {episode.script.number} 集镜头 {shot.order}："
+                              + self.quality_pause_message(episode.storyboard_draft.get("quality_optimization", {}))
+                              for shot in targets if shot.id in stalled)
+                targets = [shot for shot in targets if shot.id not in stalled]
             self.require_quality_text_results(project, episode, targets,
                                               allow_stalled_shots=bool(job.get("_automatic")))
+            recoverable.append((episode, targets))
+        selections = recoverable
         if job.get("_automatic"):
             selections = [(episode, [shot for shot in targets if shot.id not in stalled])
                           for episode, targets in selections
@@ -377,7 +412,11 @@ class ProductionPreflightOperations:
                 reusable = reusable and all(
                     previous_fingerprints[s.id] == self.preflight_fingerprint(project, episode, s)
                     for s in ready)
-                issues = [] if reusable else await self.video_preflight(project, episode, job, ready)
+                # An exact authored candidate keeps its chosen editing rhythm.
+                # Model limits, references, audio and continuity still run above.
+                reviewable = [shot for shot in ready if shot.id != authored_id]
+                issues = [] if reusable or not reviewable else await self.video_preflight(
+                    project, episode, job, reviewable)
                 if issues:
                     for shot in ready:
                         applicable = [issue for issue in issues if shot.id in self.quality_issue_shot_ids(
@@ -424,6 +463,9 @@ class ProductionPreflightOperations:
                 if shot.preflight["status"] == "passed" and (not strict or not errors):
                     shot.preflight["fingerprint"] = shot.preflight["checked_fingerprint"]
             optimization = episode.storyboard_draft.get("quality_optimization", {})
+            if (optimization.get("status") == "reference_recheck"
+                    and job.get("_quality_structural_repair") and targets):
+                optimization.update(status="repairing" if any(s.preflight["issues"] for s in targets) else "passed")
             if (optimization.get("status") in {"paused", "needs_edit"}
                     and optimization.get("fingerprint") == self.quality_optimization_fingerprint(project, episode)):
                 message = self.quality_pause_message(optimization)

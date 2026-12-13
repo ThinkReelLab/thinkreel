@@ -83,7 +83,7 @@ Location/theme captions, native dialogue captions and measured narration caption
 
 The currently selected text model may inspect generated references and variants only when its endpoint has verified Chat Completions `image_url` support and explicitly sets `supports_vision: true`. The default catalog does not declare vision support; names are not used to infer it. Enabling it adds real text-model costs and requires SQL catalog synchronization when applicable.
 
-Ordinary composition samples at most six evenly distributed shots at 15% and 85% of each shot: at most twelve frames. Records retain actual timestamps, model version and per-image evidence. This can detect visible anatomy, props, identity and state contradictions, but not continuous movement, lip synchronization, sound or complete emotional rhythm. User-edited exports add no model call and wait for viewing confirmation.
+Ordinary composition samples at most twelve frames, covering the opening and ending and distributing the rest across the film. Selected shots are sampled at 15% and 85%; some shots with distinct planned start and end states also get a 50% sample to check visible changes and framing. Records retain actual timestamps, model version and per-image evidence. Samples can reveal visible anatomy, props, identity and state contradictions; they cannot establish continuous movement, lip synchronization, sound or the film's complete emotional rhythm. User-edited exports add no model call and wait for viewing confirmation.
 
 Review fingerprints contain file SHA-256 values, sample range, creative plan and model specification. Same-content recovery reuses responses and the existing ledger; unknown POST protection remains in force. Failures do not automatically regenerate or discard media.
 

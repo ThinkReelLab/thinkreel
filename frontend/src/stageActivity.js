@@ -30,6 +30,7 @@ export function stageActivity(project, jobs = [], next, { stages, episodeNumber 
   const job = candidates.filter(value => value.status === "running").at(-1) || candidates.at(-1);
   if (!job) return null;
   const stage = jobStage(job, next);
+  const revisingOptions = job.payload?.script_operation === "revise_options";
   const repairing = stage === "storyboard" && job.payload?.storyboard_operation === "repair";
   const autoConfirm = repairing && job.payload?.confirm_after_repair;
   const events = [];
@@ -52,6 +53,7 @@ export function stageActivity(project, jobs = [], next, { stages, episodeNumber 
   const reviewing = !waiting && draft?.job_id === job.id
     && (stage === "storyboard" ? draft.shots?.length : draft.candidates?.length);
   const label = job.cancel_requested ? t("正在停止制作")
+    : revisingOptions ? t(waiting ? "等待修改方向初稿" : "正在修改方向初稿")
     : waiting ? t("等待{0}", [t(stageLabels[stage] || "制作")])
     : repairing ? autoConfirm ? t("正在自动修复并确认分镜") : t("正在调整分镜声音与画面")
     : reviewing ? t("正在{0}{1}", [t(draft.round ? "优化并复审" : "审阅"), t(stage === "script" ? "剧本" : "分镜")])
@@ -72,6 +74,7 @@ export function stageActivity(project, jobs = [], next, { stages, episodeNumber 
       : repairing ? autoConfirm
         ? t("正在按模型能力调整分镜并检查对白、画面与时间窗，通过后自动完成确认。处理进度会持续更新。")
         : t("正在按当前声音方案调整对白、画面与时间窗。原分镜和参考素材会保留，通过检查后自动更新，请重新审阅。")
+      : revisingOptions ? t("正在修改方向初稿，完成后会自动更新。")
       : stage === "script" && project.script_choice && !project.selected_script
         ? t("只精修已选的一稿，通过验收后才能继续制作。")
       : reviewing ? t("首稿已返回，可先查看。内容仍可能调整，审阅完成后再确认。")

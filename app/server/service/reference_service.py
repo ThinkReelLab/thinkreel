@@ -5,21 +5,503 @@
 import json
 import hashlib
 import asyncio
+import base64
+import mimetypes
+import re
 
 from app.domain import Stage
+from app.domain.asset_visuals import shot_asset_image
+from app.server.service.cast_reference import human_accepted_production_reference
 from app.domain.errors import Pending, TextSubmissionUnconfirmed
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
 from app.server.service.image_recovery_service import ImagePromptRepair
+from app.server.service.reference_visual_repair import visual_repair_fixes
 from app.storage.errors import Conflict
 from app.utils.time import now
 from app.model.provenance import portrait_image_model, account_signature
 from app.model.providers.image_error import confirmed_image_rejection
 
+VISUAL_REFERENCE_REPAIR_REQUIRED = "分镜参考图与确认内容不一致。请在质检区选择「修复参考图并复查」；分镜与已完成内容保留。"
+VISUAL_REFERENCE_REPAIR_UNVERIFIED = "新参考图尚未通过画面复核。请查看质检区的对应素材和检查依据；原图与分镜保留。"
+VISUAL_REFERENCE_VISION_REQUIRED = "修复分镜参考图需要支持图片输入的文本模型复核。请在制作设置中选择可用的视觉模型后继续。"
+IMAGE_REPAIR_VERB = r"^\s*(?:重绘|重做|重(?:新)?生成|替换|更换|修复|redraw\b|regenerate\b|replace\b|rebuild\b)"
+
+
+class StoryboardReferencePending(ValueError):
+    """A local reference problem must not revoke other shots' technical checks."""
+
+
+def storyboard_reference_repair_authorized(job):
+    payload = job.get("payload", {})
+    return payload.get("repair_rejected_references") is True or (
+        job.get("stage") == Stage.STORYBOARD
+        and payload.get("storyboard_operation") == "repair"
+        and payload.get("confirm_after_repair") is True)
+
 
 class ReferenceOperations:
     QUALITY_REFERENCE_LIMIT = 2
     REFERENCE_REPAIR_EXHAUSTED = "参考图自动修复已停止：当前输入没有可用的新替代图，请在镜头处理面板更换参考图；已完成内容保留。"
+
+    @staticmethod
+    def image_only_repair_fix(asset_id, issue, fix):
+        """Resolve the repair subject, independently of the reviewer's category label."""
+        if (issue.get("category") not in {"identity", "execution"} or issue.get("cut_conflict")
+                or not isinstance(fix, str) or not re.match(IMAGE_REPAIR_VERB, fix, re.I)):
+            return False
+        subject = re.split(r"[:：；;。]", fix, maxsplit=1)[0]
+        token = rf"(?<![\w-]){re.escape(asset_id)}(?![\w-])"
+        if re.search(r"(?:同时|并且?|also|and)\s*(?:改|调整|修改|重写|replace|edit|rewrite).{0,12}"
+                     r"(?:分镜|镜头描述|旁白|台词|shot description|storyboard|dialogue|narration)", fix, re.I):
+            return False
+        if explicit := issue.get("reference_asset_id"):
+            return explicit == asset_id and bool(re.search(token, subject) or re.search(
+                r"参考图|原图|替代图|变体|reference\s+(?:image|photo)|variant", subject, re.I))
+        return bool(re.search(token, issue.get("location", "")) and re.search(token, subject))
+
+    def storyboard_reference_repairs(self, project, shot):
+        """Resolve visual work independently of how the text reviewer phrases the fix."""
+        if shot.clip or shot.remote or shot.preflight.get("reference_block"):
+            return {}
+        repairs = {}
+        issues = shot.preflight.get("technical_issues", [])
+        if not shot.preflight:
+            # A model/settings migration can invalidate preflight while leaving the
+            # already recorded repair directions and original image evidence intact.
+            episode = next((e for e in project.episodes if any(s.id == shot.id for s in e.shots)), None)
+            state = episode.storyboard_draft.get("quality_optimization", {}) if episode else {}
+            if state.get("status") in {"needs_edit", "reference_recheck"}:
+                issues = [d for d in state.get("directions", []) if d.get("status") != "resolved"
+                          and shot.id in d.get("target_shot_ids", [])]
+        for issue in issues:
+            if issue.get("category") not in {"identity", "execution"} or issue.get("cut_conflict"):
+                continue
+            fixes = issue.get("original_requested_fixes") or issue.get("requested_fixes") or [issue.get("fix", "")]
+            for aid in shot.asset_ids:
+                matched = [f for f in fixes if self.image_only_repair_fix(aid, issue, f)]
+                image_only = bool(matched) and len(matched) == len(fixes)
+                # Older reviews bundled "change the shot OR replace the image" into a
+                # single instruction. Never forward that instruction to either model.
+                # Recover the image part using the actual image review, not its prose.
+                mixed = not image_only and issue.get("reference_asset_id") == aid
+                if not (image_only or mixed):
+                    continue
+                asset = next((a for a in project.assets if a.id == aid), None)
+                index = shot.asset_variants.get(aid)
+                if not asset or index is not None and not 0 <= index < len(asset.variants):
+                    continue
+                base = shot_asset_image(asset, index)
+                key = self.reference_snapshot(aid, base, project)["key"]
+                image = shot.reference_overrides.get(key, base)
+                if mixed:
+                    if human_accepted_production_reference(project, asset, image):
+                        continue
+                    if shot.request.get("_model_id") in self.settings.models:
+                        spec = self.settings.models[shot.request["_model_id"]]
+                        if shot.continuity == "continue" and spec.reference_mode == "first_frame":
+                            continue
+                        try:
+                            if not any(
+                                    ref_aid == aid and self.reference_fingerprint(record)
+                                    == self.reference_fingerprint(image)
+                                    for ref_aid, record in self.video_reference_records(project, shot)):
+                                continue
+                        except ValueError:
+                            continue  # Capability planning must establish the input first.
+                    matched = [f"修复参考图 {aid}：{fix}" for fix in visual_repair_fixes(image)]
+                remaining = [fix for fix in matched
+                             if not self.settled_reference_issue(project, shot, key, asset, image, issue, fix)]
+                if not remaining:
+                    continue
+                # A text review alone does not establish an image defect.
+                observation = image.get("visual_review", {})
+                if observation.get("status") == "sampled":
+                    if set(remaining).issubset(image.get("storyboard_verified_fixes", [])):
+                        continue
+                    # Older receipts did not copy the reviewed instructions onto
+                    # an adopted image. Match the receipt to the bound bytes first.
+                    if key in shot.reference_overrides and any(
+                            identity.startswith(key + ":") and slot.get("status") == "ready"
+                            and self.reference_fingerprint(slot.get("image", {})) == self.reference_fingerprint(image)
+                            and all(f"；{fix}；" in f"；{slot.get('required', '')}；" for fix in remaining)
+                            for identity, slot in shot.reference_optimization.get("storyboard_visual_repairs", {}).items()):
+                        continue
+                observed = [c["evidence"] for c in observation.get("checks", [])
+                            if c.get("status") == "issue" and c.get("evidence")]
+                confirmed = observation.get("status") == "review" and bool(observed)
+                target = repairs.setdefault(key, {"asset_id": aid, "name": asset.name, "source": image,
+                                                  "fixes": [], "evidence": [], "confirmed": confirmed})
+                if mixed:
+                    target["mixed_review"] = True
+                target["fixes"].extend(fix for fix in remaining if fix not in target["fixes"])
+                for evidence in (issue.get("evidence"), *observed):
+                    if isinstance(evidence, str) and evidence and evidence not in target["evidence"]:
+                        target["evidence"].append(evidence)
+        return repairs
+
+    @staticmethod
+    def retire_mixed_reference_directions(episode, shot, aid):
+        """Discard the old text/image compromise; the changed shot needs a fresh review."""
+        shot.preflight.pop("stall_fingerprint", None)
+        state = episode.storyboard_draft.setdefault("quality_optimization", {})
+        token = rf"(?<![\w-]){re.escape(aid)}(?![\w-])"
+        state["directions"] = [
+            direction for direction in state.get("directions", [])
+            if not (set(direction.get("target_shot_ids", [])) == {shot.id}
+                    and (direction.get("reference_asset_id") == aid or any(
+                        re.search(r"(?:替换|更换|replace)\s*" + token, fix, re.I)
+                        for fix in direction.get("original_requested_fixes", []))))]
+        for key in ("convergence", "stalled_scope", "feedback"):
+            state.pop(key, None)
+        state["rounds"] = 0
+
+    def superseded_mixed_reference_assets(self, project, shot):
+        """Old reviews could cite a rejected variant even when video uses the master."""
+        if (shot.clip or shot.remote or shot.preflight.get("status") != "blocked"
+                or shot.request.get("_model_id") not in self.settings.models
+                or (shot.preflight.get("structural_review_version") or 0) >= self.QUALITY_STRUCTURAL_REVIEW_VERSION):
+            return set()
+        try:
+            actual = {(aid, self.reference_fingerprint(record))
+                      for aid, record in self.video_reference_records(project, shot)}
+        except ValueError:
+            return set()
+        stale = set()
+        for issue in shot.preflight.get("technical_issues", []):
+            aid = issue.get("reference_asset_id")
+            index = shot.asset_variants.get(aid)
+            if (aid not in shot.asset_ids or index is None or issue.get("cut_conflict")
+                    or self.image_only_repair_fix(aid, issue, issue.get("fix"))):
+                continue
+            asset = self.asset(project, aid)
+            if 0 <= index < len(asset.variants):
+                variant = asset.variants[index]
+                if (visual_repair_fixes(variant)
+                        and (aid, self.reference_fingerprint(variant)) not in actual):
+                    stale.add(aid)
+        return stale
+
+    def accepted_reference_art_direction(self, project, asset, image, issue, fix):
+        return (self.image_only_repair_fix(asset.id, issue, fix)
+                and human_accepted_production_reference(project, asset, image))
+
+    def settled_reference_issue(self, project, shot, key, asset, image, issue, fix):
+        if self.accepted_reference_art_direction(project, asset, image, issue, fix):
+            return True
+        if not self.image_only_repair_fix(asset.id, issue, fix):
+            return False
+        if image.get("visual_review", {}).get("status") == "sampled" and fix in image.get("storyboard_verified_fixes", []):
+            return True
+        identity = f"{key}:{self.reference_fingerprint(image)}"
+        receipt = self.storyboard_reference_receipt(
+            project, shot.reference_optimization.get("storyboard_visual_repairs", {}).get(identity, {}), identity)
+        # A targeted review finding the original sufficient settles the image request.
+        # An old, general visual review or a receipt for different requirements does not.
+        return (receipt.get("source_review", {}).get("status") == "sampled"
+                and (fix in receipt.get("fixes", []) or fix == receipt.get("required")))
+
+    def accepted_reference_issue(self, project, episode, issue):
+        """Dismiss an image-only request only if it is settled in every affected shot."""
+        fix = issue.get("fix") or ""
+        candidates = [a for a in project.assets if self.image_only_repair_fix(a.id, issue, fix)]
+        targets = self.quality_location_shot_ids(episode, issue.get("location", ""))
+        if len(candidates) != 1 or not targets:
+            return False
+        asset = candidates[0]
+        for shot in episode.shots:
+            if shot.id not in targets:
+                continue
+            if asset.id not in shot.asset_ids:
+                return False
+            index = shot.asset_variants.get(asset.id)
+            if index is not None and not 0 <= index < len(asset.variants):
+                return False
+            base = shot_asset_image(asset, index)
+            key = self.reference_snapshot(asset.id, base, project)["key"]
+            image = shot.reference_overrides.get(key, base)
+            if not self.settled_reference_issue(project, shot, key, asset, image, issue, fix):
+                return False
+        return True
+
+    def approved_storyboard_reference_fallback(self, project, shot, key, target):
+        """Prefer the approved master to redrawing an ordinary, flagged camera variant."""
+        aid, variant = target["asset_id"], target["source"]
+        if (key in shot.reference_overrides or ":variant:" not in key or not target["confirmed"]
+                or variant.get("replacement_job_id") or (variant.get("reference_contract") or {}).get("variant_brief")):
+            return None
+        asset = self.asset(project, aid)
+        master = asset.reference
+        if not human_accepted_production_reference(project, asset, master):
+            return None
+        try:
+            model_id, _ = self.choose_shot_video_model(project, shot)
+            probe = shot.model_copy(update={"reference_overrides": {**shot.reference_overrides, key: master}})
+            if any(ref["key"] == key for ref in self.rejected_video_references(project, probe, model_id)):
+                return None
+        except ValueError:
+            return None  # The normal capability/configuration checks handle this separately.
+        return master
+
+    async def restore_approved_storyboard_references(self, project, episode, targets, job):
+        changed = False
+        for shot in targets:
+            for key, target in self.storyboard_reference_repairs(project, shot).items():
+                if master := self.approved_storyboard_reference_fallback(project, shot, key, target):
+                    shot.reference_overrides[key] = master
+                    if target.get("mixed_review"):
+                        self.retire_mixed_reference_directions(episode, shot, target["asset_id"])
+                    changed = True
+        if changed:
+            episode.storyboard_draft.setdefault("quality_optimization", {})["status"] = "reference_recheck"
+            await run_io(self.save, project)
+            await run_io(self.checkpoint, job, f"第 {episode.script.number} 集：问题变体已回退到确认过的主图，继续复查分镜")
+        return changed
+
+    async def storyboard_reference_image_input(self, source, spec):
+        if spec.provider != "seedream" or not spec.max_reference_images or not source.get("file"):
+            return None
+        try:
+            path = await self.media.path_async(source["file"])
+            mime = mimetypes.guess_type(path.name)[0]
+            if mime not in {"image/png", "image/jpeg", "image/webp"} or path.stat().st_size > 8 * 1024 * 1024:
+                return None
+            data = await run_io(path.read_bytes)
+            if source.get("sha256") and hashlib.sha256(data).hexdigest() != source["sha256"]:
+                return None
+            return [f"data:{mime};base64," + base64.b64encode(data).decode("ascii")]
+        except (KeyError, OSError, ValueError):
+            return None
+
+    def storyboard_reference_repair_cards(self, project, shot):
+        receipts = shot.reference_optimization.get("storyboard_visual_repairs", {})
+        cards = []
+        for key, target in self.storyboard_reference_repairs(project, shot).items():
+            if self.approved_storyboard_reference_fallback(project, shot, key, target):
+                cards.append({"asset_id": target["asset_id"], "name": target["name"], "status": "ready_to_repair",
+                              "fixes": target["fixes"], "evidence": target["evidence"], "slot": key, "retryable": True})
+                continue
+            identity = f"{key}:{self.reference_fingerprint(target['source'])}"
+            slot = self.storyboard_reference_receipt(project, receipts.get(identity, {}), identity)
+            record = slot.get("image", {})
+            provider_rejected = shot.reference_optimization.get("storyboard_visual_rejections", {}).get(identity)
+            cards.append({
+                "asset_id": target["asset_id"], "name": target["name"], "fixes": target["fixes"],
+                "evidence": target["evidence"], "slot": key,
+                "status": ("rejected" if provider_rejected or slot.get("status") == "rejected" or record.get("status") == "failed"
+                           else "submission_unknown" if record.get("status") == "submitting"
+                           else "pending" if slot.get("status") == "pending"
+                           else "ready_to_repair"),
+                "repair_issue": ("video_reference_rejected" if provider_rejected else slot.get("repair_issue")
+                                 or ("generation_failed" if record.get("status") == "failed" else None)),
+                "review_target": slot.get("review_target"),
+                "retryable": slot.get("repair_issue") not in {
+                    "source_uncertain", "candidate_uncertain", "review_request_unknown", "review_format"},
+                "findings": [c["evidence"] for c in (slot.get("source_review", {}) if slot.get("review_target") == "source"
+                             else record.get("visual_review", {})).get("checks", [])
+                             if c.get("status") in {"issue", "uncertain"} and c.get("evidence")],
+            })
+        return cards
+
+    @staticmethod
+    def storyboard_reference_receipt(project, slot, identity):
+        if owner_id := slot.get("shared_owner"):
+            owner = next((s for e in project.episodes for s in e.shots if s.id == owner_id), None)
+            if owner is not None:
+                if receipt := owner.reference_optimization.get("storyboard_visual_repairs", {}).get(identity):
+                    return receipt
+            # A missing owner leaves an unverified request, not a fresh one.
+            return {"image": {"status": "submitting"}}
+        return slot
+
+    async def repair_storyboard_reference_quality(self, project, episode, targets, job):
+        """Keep paid image receipts per slot and publish only independently reviewed replacements."""
+        if await self.restore_approved_storyboard_references(project, episode, targets, job):
+            return True
+        work = [(shot, key, target) for shot in targets
+                for key, target in self.storyboard_reference_repairs(project, shot).items()]
+        if not work:
+            return False
+        episode.storyboard_draft["reference_recovery_job_id"] = job["id"]
+        await run_io(self.save, project)
+        if not storyboard_reference_repair_authorized(job):
+            return False
+        _, text_spec = self.settings.choose("text", project.brief)
+        vision = {}
+        if self.settings.mode == "real" and not text_spec.supports_vision:
+            # Use an available visual verifier for this check only; the project's
+            # chosen writing model and image model remain the same.
+            choices = [(key, spec) for key, spec in self.settings.models.items()
+                       if spec.kind == "text" and spec.supports_vision
+                       and self.settings.configured(spec) and spec.unit_price > 0]
+            if not choices:
+                raise StoryboardReferencePending(VISUAL_REFERENCE_VISION_REQUIRED)
+            vision["model_code"] = self.settings.preferred_choice(choices)[0]
+        image_id, spec = self.settings.choose("image", project.brief)
+        unresolved = False
+        source_cleared = False
+        groups = {}
+        unknown = set()
+        for shot, key, target in work:
+            identity = f"{key}:{self.reference_fingerprint(target['source'])}"
+            local = shot.reference_optimization.get("storyboard_visual_repairs", {}).get(identity)
+            receipt = self.storyboard_reference_receipt(project, local or {}, identity)
+            image = receipt.get("image", {})
+            if image.get("status") == "submitting":
+                unknown.add(identity)
+            # Existing receipts own their original contract; only combine new requests.
+            group = (identity, local.get("shared_owner", shot.id) if local is not None else None)
+            groups.setdefault(group, []).append((shot, key, target))
+        for (identity, receipt_owner), members in groups.items():
+            if identity in unknown:
+                continue
+            shot, key, target = members[0]
+            asset = self.asset(project, target["asset_id"])
+            source = target["source"]
+            owner = shot.reference_optimization.setdefault("storyboard_visual_repairs", {})
+            slot = self.storyboard_reference_receipt(project, owner.get(identity, {}), identity)
+            fixes = list(dict.fromkeys(fix for _, _, member in members for fix in member["fixes"]))
+            if not slot:
+                required = "；".join(fixes)
+                framing = (source.get("reference_contract") or {}).get("variation", "")
+                prompt = (
+                    f"生成单张参考图，只表现「{asset.name}」，无分屏、无字幕。"
+                    f"必须兑现的修复：{required}\n固定特征：{asset.invariants}\n"
+                    f"原设计：{asset.visual_prompt}\n原取景：{framing}\n项目风格：{project.brief.style}")
+                if len(prompt) > spec.max_prompt_chars:
+                    # Drop supporting context before ever truncating the correction itself.
+                    prompt = f"单张参考图：{asset.name}。必须兑现：{required}\n固定特征：{asset.invariants}"
+                if len(prompt) > spec.max_prompt_chars:
+                    for member, _, _ in members:
+                        member.reference_optimization.setdefault("storyboard_visual_repairs", {})[identity] = {
+                            "image": {}, "status": "rejected", "repair_issue": "prompt_capacity"}
+                    await run_io(self.save, project)
+                    unresolved = True
+                    continue
+                slot = owner[identity] = {"image": {}, "prompt": prompt, "required": required, "fixes": fixes,
+                                          "image_model": image_id, "image_version": spec.model}
+                for member, _, _ in members[1:]:
+                    member.reference_optimization.setdefault("storyboard_visual_repairs", {})[identity] = {
+                        "shared_owner": shot.id}
+                await run_io(self.save, project)
+            record = slot["image"]
+            if record.get("status") == "failed" or slot.get("status") == "rejected":
+                unresolved = True
+                continue
+            if not slot.get("source_confirmed"):
+                if not source.get("file"):
+                    slot.update(status="rejected", repair_issue="source_unavailable")
+                    unresolved = True
+                    await run_io(self.save, project)
+                    continue
+                observed = await self.review_visual_media(
+                    project, source, [{"id": asset.id, "time": None}],
+                    {"kind": "reference", "name": asset.name, "type": asset.kind,
+                     "revision_focus": slot["required"], "invariants": asset.invariants,
+                     "review_rule": "只核对修复要求列出的差异：现有图已满足则 clear，实际缺失且可指出画面证据才标 issue。"},
+                    **vision)
+                if observed.get("status") != "review" or not any(
+                        c.get("status") == "issue" and c.get("evidence") for c in observed.get("checks", [])):
+                    clear = observed.get("status") == "sampled"
+                    issue = (None if clear else observed.get("issue")
+                             or ("source_uncertain" if observed.get("checks") else "source_unverified"))
+                    slot.update(status="source_clear" if clear else "pending",
+                                repair_issue=issue, review_target="source", source_review=observed)
+                    source_cleared |= clear
+                    unresolved |= not clear
+                    await run_io(self.save, project)
+                    continue
+                slot["source_confirmed"] = True
+                slot.pop("repair_issue", None)
+                slot.pop("review_target", None)
+                slot.pop("source_review", None)
+                await run_io(self.save, project)
+            if record.get("status") not in {"generated", "ready"} and (
+                    slot["image_model"], slot["image_version"]) != (image_id, spec.model):
+                slot.update(status="pending", repair_issue="image_model_changed")
+                await run_io(self.save, project)
+                unresolved = True
+                continue
+            await run_io(self.checkpoint, job, f"第 {episode.script.number} 集镜头 {shot.order}："
+                         f"修复参考图「{asset.name}」，通过画面复核后才替换")
+            try:
+                references = (None if record.get("url") or record.get("status") == "ready"
+                              else await self.storyboard_reference_image_input(source, spec))
+                await self.image(project, record, slot["prompt"], f"storyboard_reference:{receipt_owner or shot.id}:{identity}",
+                                 references=references)
+            except (InterruptedError, Pending):
+                raise
+            except Exception:
+                if record.get("status") == "generated" and record.get("url"):
+                    slot.update(status="pending", repair_issue="candidate_download")
+                    await run_io(self.save, project)
+                    unresolved = True
+                    continue
+                if record.get("status") != "failed":
+                    if record.get("status") == "submitting":
+                        unknown.add(identity)
+                        continue
+                    raise
+                unresolved = True
+                continue
+            if self.reference_fingerprint(record) == self.reference_fingerprint(source):
+                slot["status"] = "rejected"
+                slot["repair_issue"] = "unchanged"
+            else:
+                review = await self.review_visual_media(
+                    project, record, [{"id": asset.id, "time": None}],
+                    {"kind": "reference", "name": asset.name, "type": asset.kind,
+                     "revision_focus": slot["required"], "invariants": asset.invariants,
+                     "visual": asset.visual_prompt,
+                   "review_rule": "逐项检查实际画面是否兑现修复要求并保留固定特征；无法确认必须标为 uncertain。"},
+                    **vision)
+                record["visual_review"] = review
+                slot["status"] = {"sampled": "ready", "review": "rejected"}.get(review["status"], "pending")
+                if slot["status"] == "ready":
+                    slot.pop("repair_issue", None)
+                    slot.pop("review_target", None)
+                else:
+                    slot["review_target"] = "candidate"
+                    slot["repair_issue"] = (
+                        "candidate_mismatch" if slot["status"] == "rejected" else review.get("issue")
+                        or ("candidate_uncertain" if review.get("checks") else "candidate_unverified"))
+            await run_io(self.save, project)
+            if slot["status"] != "ready":
+                unresolved = True
+                continue
+            for member, slot_key, member_target in members:
+                if not set(member_target["fixes"]).issubset(slot.get("fixes", member_target["fixes"])):
+                    unresolved = True
+                    continue
+                model_id, _ = self.choose_shot_video_model(project, member)
+                probe = member.model_copy(update={"reference_overrides": {**member.reference_overrides, slot_key: record}})
+                if any(ref["key"] == slot_key for ref in self.rejected_video_references(project, probe, model_id)):
+                    rejected = member.reference_optimization.setdefault("storyboard_visual_rejections", {})
+                    rejected[identity] = True
+                    unresolved = True
+                    continue
+                member.reference_overrides[slot_key] = {**record,
+                    "storyboard_verified_fixes": slot.get("fixes", member_target["fixes"])}
+                if member_target.get("mixed_review"):
+                    self.retire_mixed_reference_directions(episode, member, member_target["asset_id"])
+            # Don't erase other unresolved observations for this shot while processing its remaining slots.
+            episode.storyboard_draft.setdefault("quality_optimization", {})["status"] = "reference_recheck"
+            await run_io(self.save, project)
+        if unknown or unresolved:
+            report = [{"shot_id": shot.id, "order": shot.order,
+                       "references": self.storyboard_reference_repair_cards(project, shot)}
+                      for shot in targets]
+            await run_io(self.checkpoint, job, f"第 {episode.script.number} 集：已记录待处理的参考图",
+                         reference_report={"episode": episode.script.number,
+                                           "shots": [row for row in report if row["references"]]})
+        if unknown:
+            raise TextSubmissionUnconfirmed("参考图请求结果待核实；核实前不会再次提交")
+        if unresolved:
+            raise StoryboardReferencePending(VISUAL_REFERENCE_REPAIR_UNVERIFIED)
+        if source_cleared:
+            episode.storyboard_draft.setdefault("quality_optimization", {})["status"] = "reference_recheck"
+            await run_io(self.save, project)
+        return True
 
     def reference_needs_optimization(self, shot, reference):
         replacement = shot.reference_overrides.get(reference["key"])

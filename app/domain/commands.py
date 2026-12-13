@@ -16,10 +16,12 @@ class Submit(Schema):
     episode_numbers: list[int] = Field(default_factory=list, max_length=100)
     asset_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     variant_index: int | None = Field(default=None, ge=0)
+    variant_brief: str | None = Field(default=None, min_length=1, max_length=4000)
     storyboard_operation: Literal["repair"] | None = None
     confirm_after_repair: bool = False
     reexport: Literal[True] | None = None
     repair_rejected_references: Literal[True] | None = None
+    stop_after_storyboard: Literal[True] | None = None
 
     @model_validator(mode="after")
     def storyboard_only(self):
@@ -28,12 +30,16 @@ class Submit(Schema):
                 raise ValueError("重做变体须指定一项素材与一个变体")
         elif self.asset_ids is not None and self.stage != Stage.REFERENCES:
             raise ValueError("限定素材仅适用于参考素材生成")
+        if self.variant_brief is not None and (self.variant_index is None or not self.variant_brief.strip()):
+            raise ValueError("独立画面要求仅用于重做指定变体")
         if self.asset_ids and len(set(self.asset_ids)) != len(self.asset_ids):
             raise ValueError("素材 ID 不能重复")
         if self.reexport and self.stage != Stage.EDIT:
             raise ValueError("重新合成仅适用于剪辑导出阶段")
         if self.repair_rejected_references and self.stage not in {Stage.AUTO, Stage.OPTIMIZE, Stage.VIDEO}:
             raise ValueError("自动修复被拒绝的参考图仅适用于视频制作和质检优化")
+        if self.stop_after_storyboard and (self.stage != Stage.AUTO or self.repair_rejected_references):
+            raise ValueError("仅生成分镜不能同时启动视频制作")
         if self.storyboard_operation and self.stage != Stage.STORYBOARD:
             raise ValueError("分镜调整仅适用于分镜阶段")
         if self.confirm_after_repair and self.storyboard_operation != "repair":
@@ -47,6 +53,14 @@ class Decision(Schema):
     visual_prompt: str | None = Field(default=None, min_length=1, max_length=8000)
     invariants: str | None = Field(default=None, max_length=4000)
     allow_paid_retry: bool = False
+    expected_reference: str | None = Field(default=None, max_length=4000)
+
+
+class ReferenceOptimization(Schema):
+    allow_paid_retry: bool = False
+    resume_video: bool = True
+    restore_style: bool = False
+    reference_key: str | None = Field(default=None, min_length=1, max_length=250)
 
 
 class SelectScript(Schema):
@@ -57,12 +71,17 @@ class ScriptRevision(Schema):
     candidate_id: str
     feedback: str = Field(min_length=1, max_length=4000)
     episode_numbers: list[int] = Field(default_factory=list, max_length=100)
+    all_options: bool = False
 
     @model_validator(mode="after")
     def nonblank(self):
         self.feedback = self.feedback.strip()
         if not self.feedback:
             raise ValueError("请填写剧本修改要求")
+        if self.all_options and self.candidate_id:
+            raise ValueError("不能同时指定单个方向和全部初稿")
+        if not self.all_options and not self.candidate_id:
+            raise ValueError("请选择要修改的剧本或方向")
         return self
 
 

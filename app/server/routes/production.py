@@ -3,7 +3,7 @@
 
 from app.server.request.production_request import (
     Brief, BudgetUpdate, Decision, ImportReference, NarrationUpdate, EpisodeNarrationUpdate, NarrationVoiceUpdate, PostProcess,
-    Recovery, Retry, CheckVideo, ScriptCandidate, SelectScript, ScriptRevision, ShotPlan, Submit, ProductionNote, DialogueReview, EpisodeEdit, EditGeneration, VideoReference, ReferenceOptimization,
+    Recovery, Retry, CheckVideo, ScriptCandidate, SelectScript, ScriptRevision, ShotPlan, Submit, ProductionNote, DialogueReview, EpisodeEdit, EditGeneration, VideoReference, ReferenceOptimization, MontagePlanRequest,
 )
 from app.server.routes.parameters import ResourceId, AssetId, EpisodeNumber, ShotId, IdempotencyKey, OptionalIdempotencyKey
 from fastapi.responses import JSONResponse
@@ -38,6 +38,11 @@ def register(router, service, runtime):
     def generate_video(id: ResourceId, number: EpisodeNumber, shot_id: ShotId,
                        idempotency_key: IdempotencyKey):
         return service.generate_video(id, number, shot_id, idempotency_key)
+
+    @router.post("/api/projects/{id}/episodes/{number}/shots/{shot_id}/montage-plan",
+                 summary="根据现有分镜和参考素材规划蒙太奇中间阶段")
+    async def montage_plan(id: ResourceId, number: EpisodeNumber, shot_id: ShotId, body: MontagePlanRequest):
+        return await service.plan_montage(id, number, shot_id, body.direction.strip())
 
     @router.post("/api/projects/{id}/episodes/{number}/shots/{shot_id}/check",
                  summary="核实原视频任务", description="只查询原供应商任务并保存结果；可补录待核实任务编号，不生成新视频。")

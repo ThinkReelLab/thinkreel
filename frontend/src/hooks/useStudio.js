@@ -8,6 +8,7 @@ import { t } from "../i18n.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reconnectEvents, createClient } from "../api/client";
 import { actionText } from "../productionActions";
+import { referenceImageResult } from "../imageProgress";
 import { SessionState } from "../sessionState";
 import { SessionPreferences } from "../api/sessionPreferences";
 import { createJobCancellation } from "../api/jobCancellation";
@@ -15,6 +16,8 @@ import { createJobCancellation } from "../api/jobCancellation";
 const toolLabels = { task: "正在委托制作专家", read_file: "正在读取制作技能",
   create_project: "正在创建制作项目", submit_production: "正在提交制作任务",
   revise_script: "正在提交剧本修改",
+  edit_production: "正在提交指定环节的修改",
+  edit_episode_output: "正在处理成片声音与字幕",
   inspect_project: "正在检查进度", remember_preference: "正在保存创作偏好",
   recall_memory: "正在检索创作偏好", postprocess_media: "正在处理音视频",
   internet_search: "正在搜索资料", read_production_notes: "正在读取创作记录",
@@ -87,15 +90,17 @@ export default function useStudio(token, onError, onUnauthorized) {
     const job = snapshot?.jobs?.find(item => item.id === actionFeedback.jobId);
     if (!job || ["queued", "running"].includes(job.status)) return;
     const assetRevision = actionFeedback.action === "asset";
-    setActionFeedback({ saving: false, failed: job.status !== "succeeded", text: assetRevision
-      ? job.status === "succeeded" ? t("新版参考图片已生成，请预览并确认")
+    const reference = assetRevision && snapshot?.project?.assets?.find(item => item.id === actionFeedback.target)?.reference;
+    const result = reference ? referenceImageResult(reference, job) : null;
+    setActionFeedback({ saving: false, failed: job.status !== "succeeded" || result?.state === "needs_changes", text: assetRevision
+      ? job.status === "succeeded" ? (result && result.state !== "ready" ? result.label : t("新版参考图片已生成，请预览并确认"))
         : job.status === "cancelled" ? t("参考图片生成已取消，请查看素材卡片")
           : t("新版参考图片生成失败，请查看素材卡片中的提示")
       : job.status === "succeeded"
       ? t("第 {0} 集分镜已自动修复并确认，可继续制作", [actionFeedback.target])
       : job.status === "cancelled" ? t("自动修复已取消，原分镜已保留")
         : t("自动修复未通过，原分镜已保留，请查看任务提示") });
-  }, [snapshot?.jobs, actionFeedback]);
+  }, [snapshot?.jobs, snapshot?.project?.assets, actionFeedback]);
   const detach = useCallback(() => {
     subscription.current?.abort();
     subscription.current = null;

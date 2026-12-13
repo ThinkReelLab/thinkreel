@@ -165,7 +165,17 @@ curl -X POST "$BASE/api/sessions/$SESSION/actions" \
   -d '{"Action":"video_remake","TargetId":"saved-shot-id","EpisodeNumbers":[1],"VideoModelId":"seedance-pro","VideoResolution":"720p","VideoAmbientAudio":true,"AllowPaidRetry":true,"RequestId":"remake-clip-v1"}'
 ```
 
-Empty TargetId remakes all saved clips in EpisodeNumbers. Save model selection through `/sessions/{id}/models` first; remake parameters must match it. The source needs no queued/running task or unverified request, and the new model must support existing specs. Omitted VideoAmbientAudio inherits the source; explicit true requires native-audio support, false disables ambience demand but does not disable required native dialogue. Repeated RequestId creates no duplicate version/task. Local recomposition uses `Action=export` and does not regenerate video.
+Leaving both `TargetId` and `VideoShotIds` empty remakes all clips in `EpisodeNumbers`; all targeted clips must be saved. Save model selection through `/sessions/{id}/models` first; remake parameters must match it. The source needs no queued/running task or unverified request, and the new model must support existing specs. Omitted VideoAmbientAudio inherits the source; explicit true requires native-audio support, false disables ambience demand but does not disable required native dialogue. Repeated RequestId creates no duplicate version/task. Local recomposition uses `Action=export` and does not regenerate video.
+
+To revise a set of shots in one episode, choose **Revise multiple shots** from Video Clips. Select two or more saved shots, enter shared direction, and optionally add notes to individual shots. The API uses the same `video_remake` action:
+
+```bash
+curl -X POST "$BASE/api/sessions/$SESSION/actions" \
+  -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"Action":"video_remake","EpisodeNumbers":[1],"VideoShotIds":["shot-1","shot-3"],"Feedback":"Compress time and make each stage of the transformation visible.","VideoShotNotes":{"shot-3":"Hold the final form for two seconds."},"VideoModelId":"seedance-pro","VideoResolution":"720p","AllowPaidRetry":true,"RequestId":"revise-shots-1-3"}'
+```
+
+`VideoShotIds` accepts saved shots from the specified episode and cannot be combined with `TargetId`. Compare each candidate with its original. Once all candidates are saved, adopt the batch with `Action=video_revision_adopt` and the generation job ID as `TargetId`. Adoption starts episode export if the remaining clips are already saved.
 
 ## Editing episode sound and subtitles
 

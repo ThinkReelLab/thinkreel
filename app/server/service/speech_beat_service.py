@@ -86,6 +86,16 @@ def ensure_speech_beats(shot):
     shot.speech_beats = beats
 
 
+def shot_remake_direction(project, shot):
+    remake = getattr(project, "video_remake", {})
+    if shot.id not in remake.get("shot_ids", ()):
+        return ""
+    selection = remake.get("selection", {})
+    direction = selection.get("visual_direction", "")
+    note = selection.get("shot_notes", {}).get(shot.id)
+    return f"{direction}\n本镜补充（本镜细节以此为准）：{note}" if note else direction
+
+
 def canonical_video_prompt(project, shot):
     """已修复分镜的确定性执行稿，杜绝独立提示词改写动作和起止状态。
 
@@ -93,6 +103,7 @@ def canonical_video_prompt(project, shot):
     actions or start/end states.
     """
     from app.server.service.storyboard_capability_service import camera_image_text, image_instruction_text
+    from app.server.service.continuous_motion import MOTION_DIRECTION, motion_target, motion_target_instruction
 
     sections = [image_instruction_text(shot.visual, project.assets),
                 "运镜：" + camera_image_text(shot, project.assets)]
@@ -109,8 +120,25 @@ def canonical_video_prompt(project, shot):
         sections.append("画面同步节拍（后期旁白，不生成人声；句间时间为估算）："
                         + "；".join(f"第{i}段 {b.start:g}–{b.end:g}秒"
                                    for i, b in enumerate(shot.speech_beats, 1)))
-    sections.append("连续拍摄，同一时空与机位，不镜内切景或分屏，不生成字幕文字。"
-                    "按已确认动作阶段表演，固定机位仍保持自然呼吸、视线与重心变化；"
-                    "停顿是活的反应，结束状态在镜尾到达，不提前冻结，不淡入淡出或切黑。")
+    direction = shot_remake_direction(project, shot)
+    remake = getattr(project, "video_remake", {})
+    continuous = shot.id in remake.get("continuous_shots", ())
+    staged = (shot.camera.startswith("分段蒙太奇：") or
+              (shot.id in remake.get("shot_ids", ()) and remake.get("auto_plan", {}).get("method") == "video"))
+    if continuous:
+        sections.insert(0, "本镜必须呈现连续的动态变化，以下原则优先于旧分镜中的快切或定格。不生成字幕文字。" + MOTION_DIRECTION)
+        if target := motion_target(project, shot):
+            sections.insert(1, motion_target_instruction(target))
+    else:
+        sections.append(("按本次镜头修改要求执行镜内时序与机位；仅在明确要求时使用时间跳切，不分屏，不生成字幕文字。"
+                         if direction or staged else "连续拍摄，同一时空与机位，不镜内切景或分屏，不生成字幕文字。")
+                        + "按已确认动作阶段表演，固定机位仍保持自然呼吸、视线与重心变化；"
+                        "按分镜的起幅、触发和收幅看清关键证据，区分摄影机与画内运动，"
+                        "不要另加运镜、裁掉主体关键部分或用风格改变指定景别。"
+                        "结束状态按分镜明确指定的时点到达；如规定镜尾停留，维持自然微动作，不用静帧冻结。"
+                        "未规定时结束状态在镜尾到达，不淡入淡出或切黑。")
     sections.append(project.brief.style)
+    if direction:
+        sections.append("本次镜头修改要求（优先于旧版动作细节、节奏和运镜；保留参考身份、时长、声音及前后镜衔接）：\n"
+                        + image_instruction_text(direction, project.assets))
     return "\n".join(sections)

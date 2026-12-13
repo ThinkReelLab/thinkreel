@@ -22,12 +22,12 @@ export default function ReferenceProgress({ record, jobs, stage = "references", 
   }, [active, progress?.startedAt]);
   if (!progress) return null;
   const elapsed = now - Date.parse(progress.startedAt);
-  const failed = ["failed", "cancelled"].includes(progress.state);
+  const failed = ["failed", "cancelled", "needs_changes"].includes(progress.state);
   return <div className={`reference-progress${compact ? " compact" : ""} ${progress.state}`}
     role={failed ? "alert" : "status"} aria-live={failed ? "assertive" : "polite"}>
     <div className="reference-progress-heading">
       {active && <i className="reference-spinner" aria-hidden="true" />}
-      {!active && <span aria-hidden="true">{failed ? "!" : "✓"}</span>}
+      {!active && <span aria-hidden="true">{failed || progress.state === "unverified" ? "!" : "✓"}</span>}
       <b>{label && `${label} · `}{t(progress.label)}</b>
     </div>
     <p>{t(progress.message)}</p>

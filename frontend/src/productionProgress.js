@@ -42,7 +42,9 @@ export function jobStage(job, next) {
 
 export function scriptWaitNotice(job, next) {
   return job?.status === "running" && jobStage(job, next) === "script"
-    ? t("为保证剧本创作质量，分集剧本的创作与审阅需要一定时间，请耐心等待。完成后将自动更新进度。")
+    ? job.payload?.script_operation === "revise_options"
+      ? t("正在修改方向初稿，完成后会自动更新。")
+      : t("为保证剧本创作质量，分集剧本的创作与审阅需要一定时间，请耐心等待。完成后将自动更新进度。")
     : "";
 }
 
@@ -55,7 +57,12 @@ export function stageProgress(project, job, next) {
   const planned = episodes.length * (project.brief.episode_seconds / project.brief.shot_seconds);
   let done = 0, total = null, unit = "", detail = "";
   if (stage === "script") {
-    if (job.payload?.script_operation === "revise") {
+    if (job.payload?.script_operation === "revise_options") {
+      total = job.payload.all_options ? project.script_options?.length || 3 : 1;
+      done = (project.script_revisions || []).some(item => item.job_id === job.id) ? total : 0;
+      unit = t("份方向初稿");
+      detail = t("整份新版完成后更新候选，上一版保留供对照");
+    } else if (job.payload?.script_operation === "revise") {
       total = numbers.length;
       done = (project.script_revisions || []).some(item => item.job_id === job.id) ? total
         : project.script_draft?.job_id === job.id ? Object.keys(project.script_draft.completed || {}).length : 0;
@@ -158,6 +165,8 @@ export function variantJobTarget(project, job) {
 
 export function completedJobResult(job, project) {
   const stage = jobStage(job);
+  if (job.payload?.script_operation === "revise_options") return { label: t("方向初稿已更新"),
+    detail: t("方向初稿修改完成，上一版已保留，可继续比较和选择") };
   if (job.payload?.variant_index != null) return { label: t("候选变体已生成"),
     detail: t("在对应素材下对照确认，采用后才会更换当前变体。") };
   const fallback = { label: t(stage === "storyboard" ? "分镜已生成" : "本轮已完成"),

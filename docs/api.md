@@ -104,11 +104,24 @@ curl -X POST "$BASE/api/sessions/$SESSION/actions" \
   -d '{"Action":"video_remake","TargetId":"已保存镜头ID","EpisodeNumbers":[1],"VideoModelId":"seedance-pro","VideoResolution":"720p","VideoAmbientAudio":true,"AllowPaidRetry":true,"RequestId":"remake-clip-v1"}'
 ```
 
-`TargetId` 为空时重做 `EpisodeNumbers` 内各集的全部片段；所有目标片段须已保存，
+`TargetId` 和 `VideoShotIds` 均为空时重做 `EpisodeNumbers` 内各集的全部片段；所有目标片段须已保存，
 未完成片段继续使用生成或失败重试。先通过 `/sessions/{id}/models` 保存模型选择，
 重做参数必须与当前会话选择一致。原项目必须没有排队/运行中的任务或未核实请求；
 新模型须支持原画幅、镜头时长、参考与声音方案。重做会产生视频生成及必要的检查费用，
 仅重新合成声音与字幕仍使用 `Action=export`，不会重新生成视频。
+
+要在同一集批量改拍法，从「视频片段」点击「批量修改拍法」，选择至少两个已保存的片段，
+填写共用拍法，也可以为某一镜补充要求。API 使用同一个 `video_remake` 操作：
+
+```bash
+curl -X POST "$BASE/api/sessions/$SESSION/actions" \
+  -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"Action":"video_remake","EpisodeNumbers":[1],"VideoShotIds":["shot-1","shot-3"],"Feedback":"压缩时间，清楚呈现连续变化。","VideoShotNotes":{"shot-3":"结尾留两秒展示终态。"},"VideoModelId":"seedance-pro","VideoResolution":"720p","AllowPaidRetry":true,"RequestId":"revise-shots-1-3"}'
+```
+
+`VideoShotIds` 只接受指定集内的已保存镜头，不能与 `TargetId` 同用。系统为选中镜头
+生成候选，保留原片用于逐镜对比。所有候选保存后，可用 `Action=video_revision_adopt`、
+`TargetId` 为这批候选的生成任务 ID 来一起采用。其余片段齐备时，采用会触发本集合成。
 
 重做面板可在提交前选择环境声音。`VideoAmbientAudio` 省略时继承原项目，
 显式 `true` 要求模型支持原生音轨，显式 `false` 关闭环境声音需求；

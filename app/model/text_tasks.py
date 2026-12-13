@@ -40,7 +40,8 @@ def text_task_spec(spec, schema):
         return effective, {"task": "storyboard", "thinking": effective.thinking,
                            "max_tokens": effective.max_tokens, "model": effective.model,
                            "base_url": effective.base_url, "temperature": effective.temperature}
-    task = {"ScriptResult": "script", "ScriptOptions": "script_options"}.get(
+    task = {"ScriptResult": "script", "ScriptOptions": "script_options",
+            "ScriptOptionRevisionResult": "script_options"}.get(
         schema.__name__, current_text_task.get())
     if task == "script_options" or task in SCRIPT_REVIEW_TASKS and schema.__name__ == "CreativeReview":
         # Ordinary review is independent of the creative-writing reasoning allowance.

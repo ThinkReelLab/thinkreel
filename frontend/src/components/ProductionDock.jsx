@@ -9,7 +9,7 @@ import React, { useState } from "react";
 import { completedJobResult, isActiveJob, latestStep, scriptWaitNotice, stageLabels, stageProgress } from "../productionProgress";
 import { productionShots } from "../productionShots";
 import ProductionShots from "./ProductionShots";
-import { failureSummary, historicalShots, openHistoricalShots, referencePlanProblems } from "../productionJobs";
+import { failureSummary, historicalShots, openHistoricalShots, referencePlanProblems, storyboardQualityWait } from "../productionJobs";
 import ProductionStop from "./ProductionStop";
 
 export default function ProductionDock({ snapshot, job, api, onError, onRecover, onShowStoryboard, onCancelJob, onDirection }) {
@@ -21,23 +21,24 @@ export default function ProductionDock({ snapshot, job, api, onError, onRecover,
   const notice = scriptWaitNotice(job, snapshot.next);
   const history = historicalShots(snapshot.project);
   const plans = referencePlanProblems(snapshot.project, job);
+  const waiting = storyboardQualityWait(snapshot.project, job, snapshot.storyboard_reference_repairs, true);
   return <div className={`production-dock${job.status === "failed" ? " failed" : ""}`}>
     <div className="production-dock-line">
       <div>{active && <i className="progress-dot" />}<b>{active ? t(stageLabels[progress.stage])
-        : job.status === "failed" ? t("制作失败") : job.status === "cancelled" ? t("已取消")
+        : waiting.length ? t("部分镜头待处理") : job.status === "failed" ? t("制作失败") : job.status === "cancelled" ? t("已取消")
           : completed?.label || t("本轮已完成")}</b>
         <span className="production-dock-step" title={job.status === "failed" ? failureSummary(job, snapshot.project) : ""}
           >{t(job.status === "failed" ? failureSummary(job, snapshot.project)
             : latestStep(job, snapshot.project))}</span></div>
       <div className="production-dock-actions">
         <ProductionStop job={job} onCancel={onCancelJob} onError={onError} />
-        {plans.length > 0 ? <button onClick={() => {
+        {plans.length > 0 || waiting.length > 0 ? <button onClick={() => {
           const card = document.getElementById(`production-job-${job.id}`);
           if (card) {
             card.scrollIntoView({ block: "nearest" });
             card.focus({ preventScroll: true });
           }
-        }}>{t("查看待处理素材")}</button> : onShowStoryboard && snapshot.project.episodes?.length > 0
+        }}>{t(waiting.length ? "查看原因和处理方式" : "查看待处理素材")}</button> : onShowStoryboard && snapshot.project.episodes?.length > 0
           && <button onClick={() => onShowStoryboard()}>{t("查看分镜 ↑")}</button>}
         {onRecover && history.length > 0 && <button onClick={() => openHistoricalShots(history, onRecover)}>{t("处理历史镜头")}</button>}
         <span className="production-dock-count" role="status">{!active

@@ -182,7 +182,7 @@ export default function Composer({ api, models, skills, mode, session, projectTi
       disabled={busy} onClick={() => setFiles(values => values.filter(f => f.filename !== file.filename))}>
       {file.name} ×</button>)}</div>}
     <textarea aria-label={t("创作消息")} aria-describedby={session?.project_id ? "composer-context" : undefined} placeholder={t(currentProject
-      ? "继续制作，或描述要修改的标题、时长、剧情、配音…" : "描述新题材，或先讨论创作方向…")}
+      ? "直接说想改哪里，例如：第 1 集第 3 镜改用低机位，其他镜头不变…" : "描述新题材，或先讨论创作方向…")}
       value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} rows={2}
       onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) submit(e); }} />
     <div className="composer-toolbar">

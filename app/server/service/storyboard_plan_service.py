@@ -6,6 +6,7 @@ import json
 import hashlib
 
 from app.domain import ShotPlan
+from app.domain.asset_visuals import asset_prompt_context
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
 from app.model.providers.partial import storyboard_prefix
@@ -162,8 +163,8 @@ class StoryboardPlanOperations:
                 "production/storyboard_plan_repair.md", task=task,
                 content=result.model_dump_json(), issues=feedback,
                 previous=previous.model_dump_json() if previous else "无上一镜",
-                assets=json.dumps([a.model_dump(include={
-                    "id", "kind", "name", "description", "invariants", "variants"})
+                assets=json.dumps([asset_prompt_context(
+                    a, fields=("id", "kind", "name", "description", "invariants", "form", "variants"))
                     for a in project.assets if a.approved], ensure_ascii=False))
             result = await self.shot_plan_text(project, prompt, original.model_dump())
         return result

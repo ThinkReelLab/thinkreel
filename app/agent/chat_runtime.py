@@ -27,6 +27,7 @@ from app.engine.usage import UsageTracker
 from app.engine.subagent.registry import subagent_registry
 from app.engine.cache import AgentCache
 from app.domain import Decision, Submit, Stage, ScriptRevision
+from app.server.service.cast_reference import cast_confirmation_key, cast_reference_state
 from app.server.service.production_estimate_service import production_estimate
 from app.protocol.event import Event
 from app.protocol.lifecycle import RunStarted, RunFinished, RunError
@@ -138,6 +139,15 @@ class ChatRuntime:
                 "project": project.model_dump(exclude={"script_alternates"}) if project else None,
                 "production_estimate": production_estimate(project, self.service.settings) if project else None,
                 "text_recoveries": self.service.text_recoveries(project) if project else [],
+                "cast_reference_states": {a.id: cast_reference_state(project, a) for a in project.assets if a.cast}
+                                         if project else {},
+                "cast_confirmation_keys": {a.id: key for a in project.assets
+                                           if (key := cast_confirmation_key(project, a))} if project else {},
+                "storyboard_reference_repairs": {
+                    shot.id: repairs
+                    for episode in project.episodes for shot in episode.shots
+                    if (repairs := self.service.storyboard_reference_repair_cards(project, shot))
+                } if project else {},
                 "storyboard_checks": {str(e.script.number): self.service.storyboard_readiness(project, e)
                                       for e in project.episodes if e.shots and not e.storyboard_approved}
                                      if project else {},
@@ -250,10 +260,20 @@ class ChatRuntime:
                 excluded |= {"video_model_id", "video_resolution"}
             if body.video_ambient_audio is None:
                 excluded.add("video_ambient_audio")
+            if not body.video_shot_ids:
+                excluded.add("video_shot_ids")
+            if not body.video_shot_notes:
+                excluded.add("video_shot_notes")
+            if not body.video_montage:
+                excluded.add("video_montage")
+            if not body.video_auto_direction:
+                excluded.add("video_auto_direction")
             if body.variant_index is None:
                 excluded.add("variant_index")
             if body.candidate_job_id is None:
                 excluded.add("candidate_job_id")
+            if body.expected_reference is None:
+                excluded.add("expected_reference")
             payload = body.model_dump(exclude=excluded)
             turn, fresh = await self.sessions.begin_turn(session_id, body.request_id, payload)
             if not fresh:
@@ -268,7 +288,8 @@ class ChatRuntime:
                 if not id:
                     raise ValueError("尚无制作项目")
                 project = self.service.project(id)
-                if body.action in {"continue", "optimize", "text_recovery", "storyboard", "storyboard_repair"}:
+                if body.action in {"continue", "optimize", "text_recovery", "storyboard", "storyboard_repair",
+                                   "storyboard_generate", "cast_refresh", "cast_recheck", "reference_review_repair"}:
                     selected = {**project.brief.model_overrides, **session.get("model_overrides", {})}
                     if self.service.apply_model_selection(project, selected):
                         revision = session["revision"]
@@ -298,9 +319,35 @@ class ChatRuntime:
                     version, result = await asyncio.to_thread(self.service.remake_video,
                         id, body.episode_numbers, body.target_id, selected_model,
                         resolution,
-                        f"chat:{body.request_id}", session, ambient_audio=body.video_ambient_audio)
+                        f"chat:{body.request_id}", session, ambient_audio=body.video_ambient_audio,
+                        visual_direction=body.feedback, shot_ids=body.video_shot_ids,
+                        shot_notes=body.video_shot_notes, montage=body.video_montage,
+                        auto_direction=body.video_auto_direction)
                     event.update(project_id=version.id, previous_project_id=id, job_id=result["id"])
-                    text = "已创建视频新版本，按当前模型重做所选片段并合成成片；可切回原作品"
+                    deferred = result.get("payload", {}).get("video_operation") == "remake_deferred"
+                    text = ("已排队，当前制作任务结束后自动生成这批镜头的候选。" if deferred and body.video_shot_ids
+                            else "已排队，当前制作任务结束后自动重做本镜。" if deferred
+                            else "已按修改要求提交镜头候选，完成后可对照原片再采用" if body.feedback.strip() or body.video_auto_direction
+                            else "已创建视频新版本，按当前模型重做所选片段并合成成片；可切回原作品")
+                elif body.action == "video_revision_adopt":
+                    if not body.approved or not body.target_id:
+                        raise ValueError("请选择要采用的镜头候选")
+                    adopted, result = await asyncio.to_thread(self.service.adopt_shot_revision,
+                        id, body.target_id, f"chat:{body.request_id}")
+                    if result:
+                        event["job_id"] = result["id"]
+                    scope = "这一批镜头" if len(adopted.video_remake["shot_ids"]) > 1 else "此镜头"
+                    text = f"已采用{scope}，" + ("开始更新本集成片" if result else "其他片段完成后可合成成片")
+                elif body.action == "storyboard_generate":
+                    result = self.service.submit(id, Submit(stage=Stage.AUTO, stop_after_storyboard=True,
+                                                           episode_numbers=body.episode_numbers),
+                                                 f"chat:{body.request_id}")
+                    count = project.brief.episode_seconds // project.brief.shot_seconds
+                    needs_storyboard = any(len(self.service.episode(project, n).shots) != count
+                                           for n in result["episode_numbers"])
+                    text = ("已提交分镜制作，完成后等待你确认分镜" if needs_storyboard
+                            else "已提交参考素材变体制作，现有分镜保留")
+                    event["job_id"] = result["id"]
                 elif body.action in {"continue", "optimize"}:
                     result = self.service.submit(id, Submit(
                         stage="optimize" if body.action == "optimize" else "auto",
@@ -315,6 +362,16 @@ class ChatRuntime:
                                                  f"chat:{body.request_id}")
                     text = "已提交重新合成，保留原视频片段并更新声音与字幕"
                     event["job_id"] = result["id"]
+                elif body.action == "script_options":
+                    if body.approved or project.selected_script or not project.script_options:
+                        raise ValueError("请在方向初稿阶段提交修改要求")
+                    if body.target_id and not any(c.id == body.target_id for c in project.script_options):
+                        raise ValueError("要修改的方向初稿不存在，请刷新后再试")
+                    result = self.service.revise_script(id, ScriptRevision(
+                        candidate_id=body.target_id, all_options=not body.target_id,
+                        feedback=body.feedback, episode_numbers=body.episode_numbers), f"chat:{body.request_id}")
+                    event["job_id"] = result["id"]
+                    text = "已提交方向初稿修改，完成后可对照上一版并继续选择"
                 elif body.action == "script":
                     if body.approved:
                         candidate = next((c for c in project.script_options + project.candidates
@@ -332,21 +389,38 @@ class ChatRuntime:
                             candidate_id=body.target_id, feedback=body.feedback,
                             episode_numbers=body.episode_numbers), f"chat:{body.request_id}")
                         event["job_id"] = result["id"]
-                        text = "已提交剧本修改，后台调整并审稿；完成后可对照上一版再选择"
+                        text = ("已提交当前剧本的修改，通过审稿后更新，上一版保留"
+                                if project.selected_script else "已提交剧本修改，后台调整并审稿；完成后可对照上一版再选择")
                 elif body.action == "assets_confirm":
                     _, count = self.service.confirm_assets(id, body.asset_ids)
                     event["asset_ids"] = body.asset_ids
                     event["confirmed_count"] = count
                     text = f"已批量确认 {count} 项参考素材"
+                elif body.action == "cast_refresh":
+                    result = self.service.refresh_cast_reference(id, body.target_id, f"chat:{body.request_id}")
+                    event["job_id"] = result["id"]
+                    text = "已提交群像更新，完成后按最新版角色原图复核"
+                elif body.action == "cast_recheck":
+                    result = self.service.recheck_cast_reference(
+                        id, body.target_id, f"chat:{body.request_id}", expected_reference=body.expected_reference)
+                    event["job_id"] = result["id"]
+                    text = "已提交现有群像复核，不会重新生成图片"
+                elif body.action == "reference_review_repair":
+                    result = self.service.repair_reference_review(
+                        id, body.target_id, f"chat:{body.request_id}", expected_reference=body.expected_reference)
+                    event["job_id"] = result["id"]
+                    text = "已提交参考图自动修复，复检通过后才会替换原图"
                 elif body.action == "variant_rebuild":
                     if not body.allow_paid_retry:
                         raise ValueError("请确认生成候选图可能产生模型费用")
                     result = self.service.submit(id, Submit(stage=Stage.VARIANTS,
-                        asset_ids=[body.target_id], variant_index=body.variant_index), f"chat:{body.request_id}")
+                        asset_ids=[body.target_id], variant_index=body.variant_index,
+                        variant_brief=body.feedback.strip() or None), f"chat:{body.request_id}")
                     event["job_id"] = result["id"]
                     text = "已提交单张变体重做，确认候选前继续保留原图"
                 elif body.action == "variant_apply":
-                    self.service.apply_variant(id, body.target_id, body.variant_index, body.candidate_job_id)
+                    self.service.apply_variant(id, body.target_id, body.variant_index, body.candidate_job_id,
+                                               shot_ids=body.variant_shot_ids)
                     text = "已采用新版变体，原图可在该变体下查看"
                 elif body.action == "variant_resume":
                     result = self.service.resume_variant(id, body.target_id, body.variant_index, body.candidate_job_id)
@@ -356,7 +430,7 @@ class ChatRuntime:
                     asset = self.service.asset(project, body.target_id)
                     decision = Decision(approved=body.approved, feedback=body.feedback,
                                  visual_prompt=body.visual_prompt, invariants=body.invariants,
-                                 allow_paid_retry=body.allow_paid_retry)
+                                 allow_paid_retry=body.allow_paid_retry, expected_reference=body.expected_reference)
                     if body.approved:
                         self.service.decide_asset(id, body.target_id, decision)
                         text = f"已确认「{asset.name}」"
@@ -386,9 +460,10 @@ class ChatRuntime:
                         text = (f"第 {body.target_id} 集正在自动处理模型能力、声音与画面冲突，通过检查后自动确认"
                                 if job else f"第 {body.target_id} 集分镜已确认")
                     else:
-                        self.service.decide_storyboard(id, int(body.target_id),
-                            Decision(approved=False, feedback=body.feedback))
-                        text = f"已记录第 {body.target_id} 集分镜的修改要求"
+                        result = await asyncio.to_thread(self.service.submit_shot_revision,
+                            id, int(body.target_id), [], body.feedback, f"chat:{body.request_id}")
+                        event["job_id"] = result["id"]
+                        text = f"已提交第 {body.target_id} 集分镜修改，原稿保留，完成后请重新审阅"
                 else:
                     raise ValueError("未知动作")
                 event["text"] = text
@@ -550,6 +625,15 @@ class ChatRuntime:
                            language=request.language,
                            project_target=request.project_target,
                            current_project=project.brief.model_dump(exclude={"source"}) if session["project_id"] else None,
+                           script_options=[{"position": i, "id": option.id, "title": option.title}
+                                           for i, option in enumerate(project.script_options, 1)]
+                           if session["project_id"] and not project.selected_script else [],
+                           production_targets={
+                               "episodes": [{"number": e.script.number, "shots": len(e.shots),
+                                             "confirmed": e.storyboard_approved, "has_export": bool(e.output)}
+                                            for e in project.episodes],
+                               "assets": [{"name": a.name, "kind": a.kind} for a in project.assets[:30]],
+                           } if session["project_id"] else {},
                            memories=memory_state.get("retrieved_memories", []))
             messages = [
                 SystemMessage(content="Respond in English." if request.language == "en" else "请使用简体中文回答。"),
@@ -604,7 +688,7 @@ class ChatRuntime:
                             "create_project", "update_project", "submit_production", "cancel_production", "revise_script",
                             "confirm_production", "update_narration", "update_episode_narration",
                             "configure_narration_voice", "switch_session_project", "recheck_native_dialogue",
-                            "postprocess_media", "save_production_note"}:
+                            "postprocess_media", "save_production_note", "edit_production", "edit_episode_output"}:
                         await emit(Event, type="STATE_SNAPSHOT", external=await self.snapshot(session_id))
                 elif kind == "on_tool_error":
                     failure = data.get("error")

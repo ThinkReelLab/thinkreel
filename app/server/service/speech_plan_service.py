@@ -114,6 +114,11 @@ class SpeechPlanOperations:
             self.compile_speech_prompt(candidate, shot, spec, shot.video_prompt)
 
     def storyboard_readiness(self, project, episode):
+        bound = {aid for shot in episode.shots for aid in shot.asset_ids}
+        pending = [asset.name for asset in project.assets if asset.id in bound and (
+            not asset.approved or asset.reference.get("status") != "ready")]
+        if pending:
+            return {"status": "references_pending", "issues": [], "references": pending}
         issues = []
         adaptations = []
         try:
@@ -256,6 +261,18 @@ class SpeechPlanOperations:
                 validate_candidate(corrected)
                 return corrected
 
+    async def prepare_storyboard_confirmation(self, project, episode, job):
+        from app.server.service.reference_service import StoryboardReferencePending
+
+        try:
+            await self.prepare_storyboard_quality(project, episode, job)
+        except StoryboardReferencePending:
+            passed = [s for s in episode.shots if s.request and not self.storyboard_quality_pending(project, episode, [s])]
+            if not passed:
+                raise
+            await run_io(self.checkpoint, job, f"第 {episode.script.number} 集：{len(passed)} 个镜头已通过检查，"
+                         "可先开始视频制作；其余镜头的问题已保留")
+
     async def execute_storyboard_repair(self, project, job):
         from app.domain import ShotPlan
         from app.prompt import production as prompts
@@ -271,7 +288,7 @@ class SpeechPlanOperations:
             # Confirmation of an already valid audio contract needs only the
             # shared technical gate. Preserve early narration and saved drafts.
             if auto_confirm and self.storyboard_readiness(project, episode)["status"] == "passed":
-                await self.prepare_storyboard_quality(project, episode, job)
+                await self.prepare_storyboard_confirmation(project, episode, job)
                 episode.storyboard_approved = True
                 episode.storyboard_draft["repair_job_id"] = job["id"]
                 await run_io(self.save, project)
@@ -300,7 +317,7 @@ class SpeechPlanOperations:
                 # Mark completion only after the technical gate has passed; a
                 # pending repair must resume here rather than skip confirmation.
                 episode.storyboard_draft.pop("repair_job_id", None)
-                await self.prepare_storyboard_quality(project, episode, job)
+                await self.prepare_storyboard_confirmation(project, episode, job)
                 episode.storyboard_approved = True
                 episode.storyboard_draft["repair_job_id"] = job["id"]
                 await run_io(self.save, project)

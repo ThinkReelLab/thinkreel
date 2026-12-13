@@ -2,6 +2,8 @@
 frame 遵循约定结构，分开写具体 subject、setting、单一时刻 state、composition、lighting、style、
 must_keep 与 evidence；evidence 的 source=asset/project/script，quote 逐字引用 sources 对应原文。
 frame 不包含运镜、声音、前后对照或多个时刻。prompt 为同一计划的精简表达。
+若输入提供 variant_brief 或 form，保留其中指定的当前时刻、整身轮廓和外部结构。不得从旧主图继承与当前阶段冲突的姿态。
+若原 frame 有 revision_focus，以该局部目标及已更新的 form 为准，在画面字段保留具体正向结构、取景和可见性；不要恢复旧外形。
 subject_anchor 与 setting_anchor 用 source/quote 标明原文中的具体主体/地点，quote 须逐字出现在相应字段。
 优先使用 anchor_candidates 中的短人物、道具或地点名称，不用年龄、脸型或整段造型描述代替名称。
 将所选名称原样写入 subject/setting，其他造型细节可调整；evidence 按 sources 的实际归属填写 source，

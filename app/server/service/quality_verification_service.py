@@ -10,6 +10,7 @@ from app.domain.errors import TextSubmissionUnconfirmed
 from app.model.providers.text_output import TextOutputError
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
+from app.server.service.reference_service import StoryboardReferencePending, VISUAL_REFERENCE_REPAIR_REQUIRED
 
 
 class QualityVerificationOperations:
@@ -50,6 +51,26 @@ class QualityVerificationOperations:
         verification_key = episode.storyboard_draft.get("quality_verification", {}).get("pending_input_key")
         if project.text_cache.get(key, {}).get("status") in {"received", "ready", "submitting", "invalid"}:
             return
+        if project.text_cache.get(verification_key, {}).get("status") not in {"received", "ready"}:
+            was_stalled = episode.storyboard_draft.get("quality_optimization", {}).get("status") == "needs_edit"
+            stale = [(shot, aid) for shot in targets
+                     for aid in self.superseded_mixed_reference_assets(project, shot)]
+            if stale:
+                for shot, aid in stale:
+                    self.retire_mixed_reference_directions(episode, shot, aid)
+                state = episode.storyboard_draft["quality_optimization"]
+                state.update(status="reference_recheck",
+                             fingerprint=self.quality_optimization_fingerprint(project, episode))
+                await run_io(self.save, project)
+                await run_io(self.checkpoint, job, "旧审稿引用了不再使用的参考图，已改用实际选图证据复查分镜")
+            if any(self.storyboard_reference_repairs(project, shot) for shot in targets):
+                if await self.repair_storyboard_reference_quality(project, episode, targets, job):
+                    return True
+                if was_stalled:
+                    raise StoryboardReferencePending(VISUAL_REFERENCE_REPAIR_REQUIRED)
+                return bool(stale)
+            if stale:
+                return True
         if not any(project.text_cache.get(pending, {}).get("status") in
                    {"received", "ready", "submitting", "invalid"} for pending in (key, verification_key)):
             changed = []
@@ -73,9 +94,12 @@ class QualityVerificationOperations:
     @staticmethod
     def quality_issue_identity(issue):
         payload = {key: issue.get(key) for key in ("category", "location", "evidence", "cut_conflict")}
+        if issue.get("reference_asset_id"):
+            payload["reference_asset_id"] = issue["reference_asset_id"]
         return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def verified_quality_issues(self, project, episode, issues):
+        issues = [issue for issue in issues if not self.accepted_reference_issue(project, episode, issue)]
         record = episode.storyboard_draft.get("quality_verification", {})
         if (record.get("version") != self.QUALITY_VERIFICATION_VERSION
                 or record.get("fingerprint") != self.quality_optimization_fingerprint(project, episode)):
@@ -180,6 +204,7 @@ class QualityVerificationOperations:
             if not removed:
                 continue
             changed = True
+            preflight.pop("stall_fingerprint", None)
             preflight["technical_issues"] = [issue for issue in original
                                             if self.quality_issue_identity(issue) not in dismissed]
             prefixes = [f"{issue['location']}：{issue['evidence']}" for issue in removed]

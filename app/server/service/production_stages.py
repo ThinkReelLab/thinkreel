@@ -9,9 +9,13 @@ service.
 from app.server.service.async_io import run_io
 import asyncio
 import hashlib
+from copy import deepcopy
 from app.domain.narration import estimate_narration, needs_voice, voice_window
 from app.domain.craft import normalize_generated_asset
 from app.prompt import production as prompts
+from app.domain.asset_visuals import (
+    asset_prompt_context, variant_batch_deferred, variant_has_pending_request, variant_master_rejected,
+)
 from app.domain import Asset, AssetSpec, Discovery, Episode, EpisodeScript, ScriptCandidate, PostProcess, ScriptResult, Shot, Stage, uid
 from app.domain.entities import ScriptOptions
 from app.domain.errors import Pending, TextSubmissionUnconfirmed
@@ -19,8 +23,13 @@ from app.model.call_logging import diagnostic_context
 from app.model.text_tasks import text_task
 from app.server.service.reference_prompt_service import (
     ReferencePlanBlocked, contaminated_reference, fresh_record, variant_image_prompt, variant_labels,
-    variant_uses_image,
 )
+from app.server.service.reference_visual_repair import repair_visual_reference
+from app.server.service.cast_reference import (
+    CAST_IMAGE_REQUIRED, CAST_REFRESH_REASON, CAST_VISION_REQUIRED, cast_board, cast_prompt,
+    cast_input_groups, cast_reference_state, cast_refresh_block, cast_refresh_targets, cast_snapshot, cast_sources,
+)
+from app.storage.errors import Conflict
 from app.server.service.storyboard_recovery_service import (
     STORYBOARD_REPLAY_CHANGED, storyboard_replay_pending, storyboard_request,
 )
@@ -64,11 +73,18 @@ class StageOperations:
         assets = [a for a in project.assets if stage != Stage.REFERENCES
                   or not job.get("payload", {}).get("asset_ids")
                   or a.id in job["payload"]["asset_ids"]]
+        cast_assets = [a for a in assets if a.cast and (not job.get("_automatic") or not cast_refresh_block(a))
+                       ] if stage == Stage.REFERENCES else []
+        assets = [a for a in assets if not a.cast]
         if stage == Stage.VARIANTS:
             affected = [a.id for a in assets if contaminated_reference(project, a)]
             if affected:
                 await self.image_stage(project, {
                     **job, "payload": {**job.get("payload", {}), "asset_ids": affected}}, Stage.REFERENCES)
+            deferred = [a.name for a in assets if variant_batch_deferred(a)]
+            if deferred:
+                await run_io(self.checkpoint, job, "主参考图有待修复，暂不生成这些角色的变体：" + "、".join(deferred))
+                assets = [a for a in assets if not variant_batch_deferred(a)]
         blocked_plans = await self.prepare_reference_prompts(project, job, assets, variants=stage == Stage.VARIANTS)
         _, image_spec = self.settings.choose("image", project.brief)
         work = []
@@ -98,7 +114,9 @@ class StageOperations:
                 while len(asset.variants) < project.brief.variants_per_asset:
                     asset.variants.append({})
                 for index, variant in enumerate(asset.variants):
-                    labels = variant_labels(asset.kind, project.brief.content_language == "en")
+                    if variant_master_rejected(asset) and not variant_has_pending_request(variant):
+                        continue
+                    labels = variant_labels(asset.kind, project.brief.content_language == "en", form=bool(asset.form))
                     if fresh_record(variant):
                         variant["label"] = labels[index]
                         prompt, variant["reference_contract"] = variant_image_prompt(asset, index, image_spec)
@@ -106,7 +124,12 @@ class StageOperations:
                         prompt = variant.get("prompt") or ""
                     work.append((asset, variant, prompt,
                                  f"variant:{asset.id}:{index}", f"{asset.name} 变体 {index + 1}"))
-        review_work = [(asset, record) for asset, record, *_ in work if record.get("status") != "ready"]
+        review_work = [(asset, record) for asset, record, *_ in work
+                       if record.get("status") != "ready" or (stage == Stage.VARIANTS
+                                                               and not record.get("visual_review"))
+                       or (stage == Stage.REFERENCES and not record.get("visual_review") and
+                           (record.get("visual_review_required") or
+                            (record.get("reference_contract", {}).get("frame") or {}).get("revision_focus")))]
         work = iter(work)
         state_lock = asyncio.Lock()
         stopped = asyncio.Event()
@@ -120,15 +143,25 @@ class StageOperations:
                 asset, record, prompt, purpose, message = item
                 try:
                     references = None
-                    if stage == Stage.VARIANTS and record.get("status") != "ready":
+                    if stage == Stage.REFERENCES and fresh_record(record):
+                        source = await self.prepare_reference_edit(project, job, asset, image_spec,
+                                                                   record.get("reference_contract") or {}, state_lock)
+                        if source:
+                            filename, data, boxes = source
+                            prompt, record["reference_contract"] = self.reference_image_prompt(
+                                asset, image_spec.max_prompt_chars, local_edit_source=filename, edit_boxes=boxes)
+                            references = [data]
+                            message = ("遮住旧结构后重建：" if boxes else "按上一版参考图局部重绘：") + asset.name
+                    elif (stage == Stage.VARIANTS and not record.get("url")
+                          and record.get("status") not in {"ready", "submitting"}):
                         _, spec = self.settings.choose("image", project.brief)
                         # MiniMax 仅支持人物参考；Seedream 可传场景/主题参考。
                         # MiniMax supports character references only; Seedream accepts scene/theme references.
-                        modern = record.get("reference_contract", {}).get("variant_framing")
-                        use_master = (variant_uses_image(asset.kind, spec) if modern else
-                                      spec.provider == "seedream" or
-                                      spec.provider == "minimax-image" and asset.kind == "character")
-                        if use_master:
+                        contract = record.get("reference_contract", {})
+                        if contract.get("variant_framing"):
+                            references = await self.variant_reference_input(asset, spec, contract)
+                        elif spec.provider == "seedream" or (
+                                spec.provider == "minimax-image" and asset.kind == "character"):
                             url = await run_io(self.media.remote_url, asset.reference)
                             references = [url] if url else None
                     async with state_lock:
@@ -138,6 +171,8 @@ class StageOperations:
                     if stopped.is_set():
                         return
                     with diagnostic_context(asset_id=asset.id, image_purpose=purpose):
+                        if stage == Stage.REFERENCES and record.get("status") != "ready":
+                            record["visual_review_required"] = True
                         await self.image_with_recovery(project, job, asset, record, prompt, purpose,
                                                        references=references, state_lock=state_lock)
                 except Exception as error:
@@ -156,16 +191,80 @@ class StageOperations:
                 task.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
             raise
-        if errors:
-            # 普通失败等待已发出的请求归档，不取消它们或自动重提付费请求。
-            # On ordinary failure, wait for issued requests to archive; do not cancel or automatically repeat
-            # paid requests.
+        if errors and stage != Stage.REFERENCES:
             raise errors[0]
         # Review sequentially after all parallel image writes finish.
         for asset, record in review_work:
-            await self.review_reference_media(project, asset, record)
+            if record.get("status") == "ready":
+                await self.review_reference_media(project, asset, record, variant=stage == Stage.VARIANTS)
+        if stage == Stage.REFERENCES:
+            for asset in assets:
+                if asset.id not in blocked_plans:
+                    await repair_visual_reference(self, project, job, asset, image_spec)
+        if errors:
+            # A failed sibling must not prevent checks and repairs on already saved images.
+            raise errors[0]
+        if stage == Stage.REFERENCES:
+            for asset in assets:
+                if asset.id not in blocked_plans:
+                    await self.sync_saved_reference_script(project, job, asset)
+            for asset in cast_assets:
+                await self.generate_cast_reference(project, job, asset, image_spec)
         if blocked_plans:
             raise ReferencePlanBlocked()
+
+    async def generate_cast_reference(self, project, job, asset, spec):
+        record = asset.reference
+        state = cast_reference_state(project, asset)
+        if state in {"current", "sources"}:
+            return
+        if state == "stale" and any(not member.approved for member in cast_sources(project, asset).values()):
+            # The member image is generated but may still be rejected by the user.
+            return
+        review_import = state == "stale" and record.get("imported") and record.get("file")
+        needs_image = (state == "stale" and not review_import) or fresh_record(record)
+        if ((needs_image or review_import or state == "unreviewed") and self.settings.mode != "mock"
+                and not self.settings.choose("text", project.brief)[1].supports_vision):
+            raise Conflict(CAST_VISION_REQUIRED)
+        references, prompt, contract = None, record.get("prompt"), None
+        if needs_image:
+            if spec.provider != "seedream" or not spec.max_reference_images:
+                raise Conflict(CAST_IMAGE_REQUIRED)
+            members = cast_sources(project, asset)
+            prompt = cast_prompt(asset, members, spec.max_prompt_chars, spec.max_reference_images,
+                                 include_feedback=state != "stale")
+            if self.settings.mode != "mock":
+                references = [await cast_board(self.media, group) for group in
+                              cast_input_groups([member.reference for member in members.values()],
+                                                spec.max_reference_images)]
+            contract = {"cast": cast_snapshot(members),
+                        **({"cast_ratio": "16:9"} if len(members) >= 5 else {})}
+        if state == "stale":
+            self.invalidate_reference_storyboards(project, asset)
+            asset.approved = False
+            if review_import:
+                record.pop("visual_review", None)
+                record["reference_contract"] = {"cast": cast_snapshot(cast_sources(project, asset))}
+            else:
+                asset.preparation.setdefault("reference_history", []).append({
+                    "reason": "角色原图更新，旧群像已归档", "reference": deepcopy(record),
+                    "variants": deepcopy(asset.variants)})
+                asset.reference, asset.variants = {}, []
+                record = asset.reference
+            asset.preparation["cast_refresh"] = True
+            await run_io(self.save, project)
+        elif state in {"unreviewed", "unverified"} and asset.approved:
+            asset.approved = False
+            await run_io(self.save, project)
+        if contract:
+            record["reference_contract"] = contract
+        if record.get("status") != "ready":
+            await self.image_with_recovery(project, job, asset, record, prompt or "", f"reference:{asset.id}",
+                                           references=references)
+        if not record.get("visual_review"):
+            await self.review_reference_media(project, asset, record)
+        if asset.preparation.pop("cast_refresh", None):
+            await run_io(self.save, project)
 
     async def execute(self, job):
         project = await run_io(self.project, job["project_id"])
@@ -199,21 +298,30 @@ class StageOperations:
         if stage == Stage.VIDEO and job.get("payload", {}).get("video_operation") == "optimize_reference":
             await self.execute_reference_optimization(project, job)
             return
+        if stage == Stage.VIDEO and job.get("payload", {}).get("video_operation") == "remake_deferred":
+            await run_io(self.execute_deferred_video_remake, project, job)
+            return
         if not job.get("_remake_step") and project.video_remake:
             if job.get("payload", {}).get("video_operation") == "remake":
                 await self.execute_video_remake(project, job)
                 return
             remake_numbers = project.video_remake["episode_numbers"]
             resume_numbers = [n for n in remake_numbers if not numbers or n in numbers]
-            if stage == Stage.AUTO and resume_numbers and any(
+            if stage == Stage.AUTO and not job["payload"].get("stop_after_storyboard") and resume_numbers and any(
                     not self.episode(project, n).output for n in resume_numbers):
                 await self.execute_video_remake(project, job, resume_numbers)
                 project = await run_io(self.project, project.id)
+        if job.get("payload", {}).get("shot_revision"):
+            await self.execute_shot_revision(project, job)
+            return
         if stage == Stage.STORYBOARD and job.get("payload", {}).get("storyboard_operation") == "repair":
             await self.execute_storyboard_repair(project, job)
             return
         if stage == Stage.SCRIPT and job.get("payload", {}).get("script_operation") == "revise":
             await self.execute_script_revision(project, job)
+            return
+        if stage == Stage.SCRIPT and job.get("payload", {}).get("script_operation") == "revise_options":
+            await self.execute_script_option_revision(project, job)
             return
         if (stage in {Stage.SCRIPT, Stage.AUTO} and project.selected_script
                 and project.script_choice == project.selected_script
@@ -224,13 +332,18 @@ class StageOperations:
             await self.optimize_quality(project, job, numbers)
             return
         if stage == Stage.AUTO:
+            storyboard_only = job["payload"].get("stop_after_storyboard")
             for _ in range(15):
                 project = await run_io(self.project, job["project_id"])
                 selected = numbers or [e.script.number for e in project.episodes]
                 next_stage, reason = self.next_action(project, selected)
+                cast_refresh = next_stage == Stage.REFERENCES and reason == CAST_REFRESH_REASON
+                if storyboard_only and not cast_refresh and next_stage not in {Stage.VARIANTS, Stage.STORYBOARD}:
+                    return
                 await run_io(self.checkpoint, job, reason)
                 if next_stage is None:
-                    if (all(self.episode(project, n).storyboard_approved for n in selected)
+                    if (all(a.approved for a in project.assets)
+                            and all(self.episode(project, n).storyboard_approved for n in selected)
                             and any(not s.clip and not s.remote and s.request
                                     and s.preflight.get("status") == "blocked"
                                     for n in selected for s in self.episode(project, n).shots)):
@@ -243,8 +356,12 @@ class StageOperations:
                     count = project.brief.episode_seconds // project.brief.shot_seconds
                     targets = [n for n in selected if len(self.episode(project, n).shots) != count]
                 elif next_stage == Stage.EDIT:
-                    targets = [n for n in selected if self.export_ready(project, self.episode(project, n))]
-                await self.execute({**job, "stage": next_stage.value, "episode_numbers": targets, "_automatic": True})
+                    targets = [n for n in selected if not self.unadopted_shot_revision(project, n)
+                               and self.export_ready(project, self.episode(project, n))]
+                step = {**job, "stage": next_stage.value, "episode_numbers": targets, "_automatic": True}
+                if cast_refresh:
+                    step["payload"] = {**job["payload"], "asset_ids": [a.id for a in cast_refresh_targets(project)]}
+                await self.execute(step)
                 if next_stage == Stage.SCRIPT and project.script_choice:
                     return
             raise Pending("制作流程继续")
@@ -480,6 +597,8 @@ class StageOperations:
         if stage == Stage.VIDEO and job.get("payload", {}).get("video_operation") not in {"retry", "check"}:
             payload = job.get("payload", {})
             ids = payload.get("shot_ids")
+            remake_selection = project.video_remake.get("selection", {})
+            authored_id = remake_selection.get("shot_id") if remake_selection.get("shot_plan") else None
             reference_recovery = payload.get("repair_rejected_references") is True
             # 全部分镜统一做技术复查；发现结构问题交回同一自动修复链，
             # Technically recheck all storyboards; route structural issues back through the same automatic
@@ -501,8 +620,9 @@ class StageOperations:
             try:
                 await self.production_preflight(project, job, selections, strict=False)
                 for episode, targets in selections:
-                    stalled = self.quality_stalled_shot_ids(project, episode) if job.get("_automatic") else set()
-                    repairable = [s for s in targets if s.id not in stalled and not s.preflight.get("reference_block")]
+                    stalled = self.quality_stalled_shot_ids(project, episode)
+                    repairable = [s for s in targets if s.id != authored_id and s.id not in stalled
+                                  and not s.preflight.get("reference_block")]
                     if (any(s.preflight.get("status") == "blocked" for s in repairable)
                             and episode.script.number not in job.get("_quality_batch_done", [])):
                         await self.optimize_episode_preflight(project, episode, job, shot_ids=[s.id for s in repairable])
@@ -563,11 +683,7 @@ class StageOperations:
                         project, job, f"第 {number} 集分镜 {start}–{start + batch_size - 1}",
                         prompt, result, {"script": episode.script.model_dump(),
                                         "strategy": notes,
-                                        "assets": [{"id": a.id, "kind": a.kind, "name": a.name,
-                                                    "description": a.description, "invariants": a.invariants,
-                                                    "variants": [{"index": i, "label": v.get("label")}
-                                                                 for i, v in enumerate(a.variants)]}
-                                                   for a in project.assets],
+                                        "assets": [asset_prompt_context(a, variants=True) for a in project.assets],
                                         "history": [s.model_dump(include={"order", "visual", "camera", "beat", "start_state", "end_state", "continuity"})
                                                     for s in episode.shots[-12:]]},
                         on_draft=publish_draft)
@@ -646,7 +762,7 @@ class StageOperations:
                         if stop_new_video and not shot.remote and not shot.clip:
                             # A known local failure must not hold already checked shots
                             # hostage. Unknown paid text still stops all new submissions.
-                            checked = (shot.preflight.get("status") == "passed"
+                            checked = (shot.request and shot.preflight.get("status") == "passed"
                                        and shot.preflight.get("structural_review")
                                        and shot.preflight.get("structural_review_version")
                                        == self.QUALITY_STRUCTURAL_REVIEW_VERSION

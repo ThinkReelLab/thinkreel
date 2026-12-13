@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-ThinkReel-Commercial
 # Copyright (c) 2026 ThinkReel
 
-"""按用户要求修订单个完整候选；分集断点与最终替换各自原子保存。
-
-Revise a single complete candidate as requested; atomically save episode checkpoints and final
-replacement separately.
-"""
+"""修订方向初稿或完整候选，提交结果和历史版本。"""
 import json
 
 from app.domain import ScriptCandidate, ScriptResult, Stage, uid
+from app.domain.entities import ScriptOptionRevisionResult
 from app.storage.errors import Conflict
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
@@ -58,39 +55,124 @@ class ScriptRevisionOperations:
             return normalized
 
     def revision_candidate(self, project, candidate_id):
+        if project.selected_script and not self.can_revise_selected_script(project):
+            raise Conflict("该剧本已有参考素材或分镜等下游内容；请确认创建剧本新版本以保留旧产物")
         self.unproduced(project)
-        if project.selected_script:
-            raise Conflict("剧本已选择；请创建新项目版本后调整")
+        if project.selected_script and candidate_id != project.selected_script:
+            raise Conflict("当前项目已选中剧本，请修改当前选中的稿件")
         candidate = next((c for c in project.candidates if c.id == candidate_id), None)
         if not candidate:
             raise ValueError("剧本候选不存在")
         self.validate_scripts(project, [candidate])
         return candidate
 
+    @staticmethod
+    def can_revise_selected_script(project):
+        return not project.assets and not any(
+            e.shots or e.output or e.output_history or e.storyboard_draft for e in project.episodes)
+
     def revise_script(self, id, request, key):
         if not key or len(key) > 150:
             raise ValueError("请提供有效 Idempotency-Key")
         payload = {**request.model_dump(mode="json"), "script_operation": "revise"}
+        if not payload["all_options"]:
+            del payload["all_options"]
         for existing in self.jobs(id):
             if existing["key"] == key:
-                if {k: v for k, v in existing["payload"].items()
-                    if k not in {"original", "strategy", "request_context"}} != payload:
+                recorded = {k: v for k, v in existing["payload"].items()
+                            if k not in {"original", "strategy", "request_context"}}
+                if recorded.get("script_operation") == "revise_options":
+                    recorded["script_operation"] = "revise"
+                if recorded != payload:
                     raise Conflict("同一幂等键不能提交不同任务")
                 return existing
         project = self.project(id)
         self.editable(project)
-        candidate = self.revision_candidate(project, request.candidate_id)
-        numbers = sorted(set(request.episode_numbers or [e.number for e in candidate.episodes]))
-        if not set(numbers).issubset({e.number for e in candidate.episodes}):
-            raise ValueError("修改集数不属于当前候选剧本")
+        if request.all_options or (not project.selected_script
+                and any(c.id == request.candidate_id for c in project.script_options)):
+            if project.selected_script or not project.script_options:
+                raise Conflict("只有完整剧本确认前才能修改方向初稿")
+            if set(request.episode_numbers) - {1}:
+                raise ValueError("方向初稿只包含第 1 集样稿")
+            payload["script_operation"] = "revise_options"
+            original = [c.model_dump() for c in project.script_options]
+            numbers = [1]
+        else:
+            candidate = self.revision_candidate(project, request.candidate_id)
+            numbers = sorted(set(request.episode_numbers or [e.number for e in candidate.episodes]))
+            if not set(numbers).issubset({e.number for e in candidate.episodes}):
+                raise ValueError("修改集数不属于当前候选剧本")
+            original = candidate.model_dump()
         job = {"id": uid(), "revision": 0, "project_id": id, "key": key,
-               "payload": {**payload, "original": candidate.model_dump(),
+               "payload": {**payload, "original": original,
                            "strategy": self.creative_notes(id), "request_context": prompts.context(project)},
                "stage": Stage.SCRIPT.value,
                "episode_numbers": numbers, "status": "queued", "created_at": now(), "updated_at": now(),
                "cancel_requested": False, "error": "", "events": []}
         self.storage.save("jobs", job)
         return job
+
+    async def execute_script_option_revision(self, project, job):
+        if any(item["job_id"] == job["id"] for item in project.script_revisions):
+            return
+        payload = job["payload"]
+        options = project.script_options
+        if project.selected_script or [c.model_dump() for c in options] != payload["original"]:
+            raise Conflict("方向初稿已改变，请根据当前版本重新提出修改")
+        targets = {c.id: c for c in options if payload.get("all_options") or c.id == payload["candidate_id"]}
+        context = {
+            "revision_id": job["id"], "feedback": payload["feedback"],
+            "source": await self.source(project, job),
+            "directions": [{"position": i, "editable": c.id in targets, **c.model_dump()}
+                           for i, c in enumerate(options, 1)],
+            "strategy": payload["strategy"],
+        }
+        task = prompts.render("production/script_option_revision.md", request=payload["request_context"],
+                              content=json.dumps(context, ensure_ascii=False))
+        mock = {"candidates": [c.model_copy(deep=True).model_dump() for c in targets.values()]}
+        for candidate in mock["candidates"]:
+            note = "Offline revision request" if project.brief.content_language == "en" else "离线修订要求"
+            candidate["episodes"][0]["script"] += f"\n[{note}] {payload['feedback']}"
+        await run_io(self.checkpoint, job, f"按要求修改 {len(targets)} 个方向初稿")
+        prompt = task
+        for attempt in range(2):
+            result = self.completed_script(project, prompt, ScriptOptionRevisionResult)
+            if result is None:
+                result = await self.text(project, prompt, ScriptOptionRevisionResult, mock)
+            revised = {c.id: c for c in result.candidates}
+            try:
+                if revised.keys() != targets.keys() or len(result.candidates) != len(targets):
+                    raise ValueError("只返回指定方向，保留原有 ID，各返回一次")
+                if any([e.number for e in c.episodes] != [1] for c in revised.values()):
+                    raise ValueError("每个方向只能包含一个第 1 集样稿")
+                merged = [revised.get(c.id, c) for c in options]
+                if len({c.episodes[0].script.strip() for c in merged}) != len(merged):
+                    raise ValueError("各方向须保留不同的首集样稿")
+                if merged == options:
+                    raise ValueError("返回内容与当前初稿完全相同，请落实本次修改")
+                break
+            except ValueError as error:
+                if attempt:
+                    raise ValueError("方向初稿修改未通过检查，原稿已保留。请核对修改范围后再提交。") from error
+                prompt = (f"{task}\n\n上次响应未通过检查：{error}\n"
+                          f"上次响应：{result.model_dump_json()}\n请纠正后重新返回完整的目标方向。")
+        await run_io(self.checkpoint, job, "方向初稿修改完成，上一版已保留，可继续比较和选择")
+        changed = {id for id in targets if targets[id] != revised[id]}
+        for id in targets:
+            if id not in changed:
+                continue
+            project.script_revisions.append({
+                "job_id": job["id"], "candidate_id": id, "operation": "revise_options",
+                "feedback": payload["feedback"], "episode_numbers": [1], "created_at": now(),
+                "previous": targets[id].model_dump(), "revised": revised[id].model_dump(),
+            })
+            project.script_alternates.pop(id, None)
+        if project.script_choice in changed:
+            project.script_choice = None
+            project.candidates = []
+            project.script_draft = {}
+        project.script_options = merged
+        await run_io(self.save, project)
 
     async def execute_script_revision(self, project, job):
         if any(item["job_id"] == job["id"] for item in project.script_revisions):
@@ -170,11 +252,17 @@ class ScriptRevisionOperations:
             project.script_draft["completed"] = dict(completed)
             await run_io(self.save, project)
         self.validate_scripts(project, [working])
-        await run_io(self.checkpoint, job, "剧本修改完成，等待选择；上一版已保留")
+        selected = project.selected_script == candidate.id
+        await run_io(self.checkpoint, job, "当前剧本已更新；上一版已保留" if selected else
+                     "剧本修改完成，等待选择；上一版已保留")
         project.script_revisions.append({"job_id": job["id"], "candidate_id": candidate.id,
                                         "feedback": payload["feedback"], "episode_numbers": job["episode_numbers"],
                                         "created_at": now(), "previous": candidate.model_dump(),
                                         "revised": working.model_dump()})
         project.candidates = [working if c.id == candidate.id else c for c in project.candidates]
+        if selected:
+            revised_episodes = {e.number: e for e in working.episodes}
+            for episode in project.episodes:
+                episode.script = revised_episodes[episode.script.number]
         project.script_draft = {}
         await run_io(self.save, project)

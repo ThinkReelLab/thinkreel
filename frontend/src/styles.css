@@ -281,6 +281,19 @@ html[lang="en"] .production-controls select { max-width: 220px; }
 .attachment { padding: 8px 0; } summary { cursor: pointer; }
 .download { margin: 6px 0; font-size: 12px; }
 .media-preview img { width: 100%; max-height: 300px; object-fit: contain; border-radius: 8px; }
+.media-preview .image-preview-trigger {
+  position: relative; display: block; width: 100%; padding: 0; border: 0;
+  border-radius: 8px; background: transparent; cursor: zoom-in;
+}
+.image-preview-trigger img { display: block; }
+.image-preview-affordance {
+  position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center;
+  gap: 5px; padding: 4px 7px; min-height: 30px; box-sizing: border-box; font-size: 11px;
+  color: #eef0e9; background: #151719e8;
+  border: 1px solid #ffffff38; border-radius: 6px; pointer-events: none;
+}
+.image-preview-trigger:hover .image-preview-affordance,
+.image-preview-trigger:focus-visible .image-preview-affordance { color: var(--accent); border-color: var(--accent-border); }
 .media-preview video { width: 100%; border-radius: 8px; background: #101012; max-height: 350px; }
 .media-preview audio { width: 100%; }
 .reference-progress { min-height: 156px; display: flex; flex-direction: column; justify-content: center;
@@ -294,11 +307,14 @@ html[lang="en"] .production-controls select { max-width: 220px; }
 .reference-progress.compact p { margin-top: 6px; }
 .card.reference-updating { border-color: var(--accent-border); }
 .reference-progress.ready { min-height: 0; padding: 16px; border-color: var(--accent-border); }
-.reference-progress.failed, .reference-progress.cancelled {
+.reference-progress.failed, .reference-progress.cancelled, .reference-progress.needs_changes {
   min-height: 0; padding: 16px; border-color: #70453e; background: #2b211f;
 }
 .reference-progress.failed .reference-progress-heading,
-.reference-progress.cancelled .reference-progress-heading { color: #f0a49c; }
+.reference-progress.cancelled .reference-progress-heading,
+.reference-progress.needs_changes .reference-progress-heading { color: #f0a49c; }
+.reference-progress.unverified { min-height: 0; padding: 16px; border-color: var(--line); background: transparent; }
+.reference-progress.unverified .reference-progress-heading { color: var(--muted); }
 .reference-progress-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px; list-style: none; padding: 0; margin: 18px 0 0; width: 100%; text-align: center; }
 .reference-progress-steps li { display: flex; flex-direction: column; align-items: center;
@@ -355,6 +371,11 @@ html[lang="en"] .production-controls select { max-width: 220px; }
 .variant-compare.has-candidate b { display: block; margin-block: 4px; font-size: 12px; }
 .variant-rebuild { margin-top: 8px; }
 .variant-rebuild .actions { flex-wrap: wrap; }
+.variant-rebuild > label { display: block; margin-block: 8px; color: var(--muted); }
+.variant-rebuild textarea { display: block; width: 100%; min-height: 84px; padding: 8px; margin-top: 6px;
+  color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+.variant-rebuild fieldset { min-width: 0; margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.variant-rebuild fieldset label { display: block; margin-block: 4px; }
 .episode-cards { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 .production-versions { margin-bottom: 16px; border: 1px solid var(--line); border-radius: 8px;
   overflow: hidden; min-width: 0; }
@@ -561,6 +582,26 @@ html[lang="en"] .production-controls select { max-width: 220px; }
 .toast button { margin-left: 12px; border: none; background: none; padding: 0; }
 dialog { color: var(--text); background: #1b1e23; border: 1px solid #41464f; border-radius: 10px; width: min(450px,90vw); padding: 24px; box-shadow: 0 16px 64px #0008; }
 dialog::backdrop { background: #0009; }
+dialog.image-lightbox {
+  position: fixed; inset: 0; margin: 0; border: 0; border-radius: 0;
+  width: 100%; height: 100dvh; max-width: none; max-height: none; box-sizing: border-box;
+  padding: 64px clamp(12px, 4vw, 64px) 16px; background: #090a0bef; box-shadow: none;
+  overflow: hidden; overscroll-behavior: contain;
+}
+dialog.image-lightbox[open] {
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+}
+dialog.image-lightbox::backdrop { background: #090a0b; }
+.image-lightbox img {
+  display: block; max-width: 100%; max-height: 100%; min-height: 0;
+  object-fit: contain; cursor: zoom-out;
+}
+.image-lightbox-close {
+  position: absolute; top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right)); min-height: 40px;
+  display: inline-flex; align-items: center; gap: 7px;
+}
+.image-lightbox-close span { font-size: 20px; line-height: 1; }
 dialog h3 { margin-top: 0; font-size: 15px; font-weight: 550; } dialog p { font-size: 12px; color: var(--muted); }
 dialog input { width: 100%; background: #121418; border: 1px solid #3b4048; border-radius: 5px; padding: 10px; color: var(--text); }
 .actions { display: flex; gap: 10px; margin-top: 15px; } dialog .actions { justify-content: flex-end; }
@@ -652,6 +693,41 @@ button.revision-close:hover { color: var(--text); background: #ffffff0c; }
 .revision-context details { font-size: 11px; color: var(--muted); }
 .revision-context details p { max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; }
 .revision-editor { padding: 26px 30px 24px; min-width: 0; }
+.shot-direction-dialog .revision-editor textarea { min-height: 120px; }
+.auto-direction-dialog .auto-direction-intro { margin: 0 0 20px; line-height: 1.7; }
+.auto-direction-dialog #auto-remake-cost { margin-top: 14px; color: var(--muted); }
+.shot-direction-boundary { color: var(--accent-soft); border-left: 2px solid var(--accent-soft); padding-left: 10px; }
+.shot-direction-timeline { margin-top: 16px; padding: 10px 0; border-block: 1px solid var(--line); }
+.shot-direction-timeline summary, .shot-comparison-direction summary { cursor: pointer; color: var(--accent-soft); }
+.shot-direction-beat { display: grid; grid-template-columns: minmax(84px, auto) minmax(0, 1fr); gap: 10px;
+  align-items: center; margin-top: 10px; padding-left: 10px; border-left: 2px solid var(--line); }
+.shot-direction-beat b, .shot-direction-beat small { display: block; }
+.shot-direction-beat small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.shot-direction-beat input { width: 100%; min-width: 0; padding: 8px; }
+.shot-direction-review { padding: 0 0 16px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.shot-direction-review p, .shot-comparison-direction p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.shot-direction-review li { overflow-wrap: anywhere; white-space: pre-wrap; margin-bottom: 5px; }
+.batch-shot-picker { min-width: 0; padding: 0; margin: 0 0 20px; border: 0; }
+.batch-shot-picker legend { margin-bottom: 8px; }
+.batch-shot-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.batch-shot-choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.batch-shot-choice input { accent-color: var(--accent); }
+.batch-shot-choice span { overflow-wrap: anywhere; }
+.batch-shot-choice small { color: var(--muted); white-space: nowrap; }
+.batch-shot-note { display: block; width: 100%; margin: 6px 0 0; padding: 7px; }
+.shot-list-actions, .shot-batch-status { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.storyboard-shot-actions, .storyboard-remake-note { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.storyboard-remake-note p { margin: 0; }
+.shot-batch-status { margin: 8px 0; color: var(--accent-soft); }
+.shot-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 10px 0; }
+.shot-comparison > div { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.shot-comparison b { display: block; margin-bottom: 8px; }
+.shot-comparison video { width: 100%; }
+@media (max-width: 540px) {
+  .shot-comparison { grid-template-columns: minmax(0, 1fr); }
+  .shot-direction-beat { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .shot-direction-beat b, .shot-direction-beat small { display: inline; margin-right: 8px; }
+}
 .revision-episodes { margin: 0 0 20px; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 10px; }
 .revision-episodes legend { margin-bottom: 10px; }
 .revision-episodes label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }

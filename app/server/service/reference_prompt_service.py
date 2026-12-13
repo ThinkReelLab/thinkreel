@@ -2,15 +2,18 @@
 # Copyright (c) 2026 ThinkReel
 
 """Ground reference intent, checkpoint planning, then compile for each image model."""
+import base64
 import hashlib
 import json
 from copy import deepcopy
 
 from pydantic import Field
 
-from app.domain.frame import (Frame, FrameCapacity, compile_frame, compile_variant, frame_issues,
-                              normalize_frame_metadata, physical_details)
-from app.domain.errors import TextSubmissionUnconfirmed
+from app.domain.asset_visuals import variant_master_source
+from app.domain.frame import (EditLocalization, Frame, FrameCapacity, compile_frame, compile_reference_edit,
+                              compile_variant, frame_issues, normalize_frame_metadata, physical_details,
+                              revision_clause, expression_issues)
+from app.domain.errors import Pending, TextSubmissionUnconfirmed
 from app.domain.values import Schema
 from app.model.providers.text_output import TextOutputError
 from app.prompt import production as prompts
@@ -19,6 +22,9 @@ from app.storage.errors import Conflict
 
 
 LEGACY_COURT = "球场必须符合用户指定的运动类型；篮球场保留篮筐、篮球边线与木地板。"
+REVISION_FOCUS_RULE = "为本次修改填写 revision_focus"
+REVISION_RENDER_RULE = "另填仅供绘图的 render_subject"
+LOCAL_EDIT_UNAVAILABLE = "局部重绘未能可靠定位修改区域，尚未提交新图。请在参考素材区缩小修改范围，或导入已修正的图片。"
 
 
 class ReferencePlan(Schema):
@@ -37,11 +43,15 @@ def contaminated_reference(project, asset):
                     for v in asset.variants))
 
 
-def variant_labels(kind, english=False):
+def variant_labels(kind, english=False, *, form=False):
+    if form:
+        return (["Front full-body", "Three-quarter full-body", "Side full-body", "Backlit full-body",
+                 "Elevated full-body", "Opposite three-quarter full-body", "Low-angle full-body", "Eye-level full-body"] if english else
+                ["正面全身", "侧前全身", "侧面全身", "逆光全身", "高位全身", "另一侧前全身", "低位全身", "平视全身"])
     labels = {
         "character": (["Front close-up", "Side medium shot", "Full-body wide shot", "Backlit silhouette",
-                       "Elevated portrait", "Rear three-quarter", "Ground-level portrait", "Distinctive feature"],
-                      ["近景正面", "中景侧面", "远景全身", "逆光轮廓", "高位肖像", "斜后方", "贴地肖像", "识别特征"]),
+                       "Elevated portrait", "Opposite three-quarter", "Ground-level portrait", "Facial detail"],
+                      ["近景正面", "中景侧面", "远景全身", "逆光轮廓", "高位肖像", "另一侧前方", "贴地肖像", "面部特写"]),
         "scene": (["Spatial wide shot", "Low-angle view", "Foreground depth", "Structural detail",
                    "Overhead layout", "Reverse view", "Edge view", "Ground texture"],
                   ["空间全景", "低机位仰视", "前景纵深", "结构细节", "俯视格局", "反向取景", "空间边缘", "地面纹理"]),
@@ -60,11 +70,11 @@ def variant_direction(kind, index, image_identity=False):
         "character": ("相机移到主体正前方并靠近，头脸成为主体，裁去大部分躯体",
                       "相机绕至主体侧方，以中景拍摄侧面轮廓和姿态",
                       "相机后撤到远景，完整呈现主体全身及周围环境",
-                      "相机移至主光对侧，优先表现逆光边缘和完整剪影",
+                      "相机移至主光对侧，表现逆光轮廓并用环境反光保留眉眼和口鼻细节",
                       "相机抬到头部上方斜向俯拍，以头肩和上方可见结构为主",
-                      "相机移到斜后方，以中景表现背部形态和转折轮廓",
+                      "相机移到另一侧的斜前方，以中景表现脸部及肩颈轮廓",
                       "相机贴近主体脚下的地面仰拍，突出主体与地面的高度关系",
-                      "相机靠近最有识别度的现有身体特征，画面只保留该特征及邻近部位"),
+                      "相机靠近面部，以特写清楚呈现已有面部特征"),
         "scene": ("相机后撤，以广角展示地点的完整格局及地标之间的关系",
                   "相机降到接近地面的位置向上仰拍，用透视和遮挡凸显地标高度",
                   "相机移到已有前景物旁，以近处遮挡与远处地标形成纵深",
@@ -95,31 +105,147 @@ def variant_direction(kind, index, image_identity=False):
     return directions[kind][index] + "。" + continuity + source
 
 
-def variant_uses_image(kind, spec):
-    return kind == "character" and spec.provider in {"seedream", "minimax-image"} and bool(spec.max_reference_images)
+def variant_uses_image(kind, spec, contract=None):
+    return (not (contract or {}).get("variant_brief") and kind == "character"
+            and spec.provider in {"seedream", "minimax-image"} and bool(spec.max_reference_images))
 
 
-def variant_image_prompt(asset, index, spec, *, frame_data=None):
-    direction = variant_direction(asset.kind, index, variant_uses_image(asset.kind, spec))
-    saved = asset.preparation.get("reference_frame", {})
-    frame_data = frame_data or saved.get("frame")
+def variant_uses_master(asset, spec, contract=None):
+    return variant_uses_image(asset.kind, spec, contract) and variant_identity_master(asset, contract)
+
+
+def variant_identity_master(asset, contract=None):
+    if asset.kind != "character" or (contract or {}).get("variant_brief"):
+        return False
+    master = asset.reference
+    if (master.get("status") != "ready" or not (master.get("file") or master.get("url") or master.get("mock"))
+            or asset.preparation.get("appearance_override")):
+        return False
+    review = (master.get("visual_review") or {}).get("status")
+    # An explicitly confirmed master is the design source for alternate camera views.
+    if asset.approved:
+        return True
+    if review == "review":
+        return False
+    if not asset.form:
+        return True
+    return (master.get("reference_contract", {}).get("form") == effective_form(
+                asset, master.get("reference_contract", {}).get("frame"))
+            and review == "sampled")
+
+
+MASTER_IDENTITY_LOCK = 2
+
+
+def compile_master_variant(direction, limit, *, identity_lock=False):
+    identity_details = ""
+    if identity_lock == MASTER_IDENTITY_LOCK:
+        identity_details = ("逐项复制主图可见的头骨轮廓、眉眼、鼻口与下颌。头顶、太阳穴和鼻梁上凸起的角、尖棱或冠缘，"
+                            "原有几个就保留几个，保持原来的位置、长短、厚薄和走向；脸部骨相、鳞甲分布和头身比例保持不变。"
+                            "保留主图同一张脸及已有光影中的可见细节，禁止按物种常见外形补画、替换或拉长五官。")
+    elif identity_lock:
+        # Keep persisted prompt contracts reproducible when resuming older jobs.
+        identity_details = ("按主图逐项固定头部外轮廓及毛发边界、眉骨与眼窝、鼻梁与口鼻的宽度和前突、"
+                            "嘴线与下颌轮廓；只按新视角改变投影。可见的脸应清晰可比，禁止按物种或风格重新设计五官。")
+    prompt = ("输入图是角色与场景的唯一视觉依据。保持同一角色的脸部骨相、体型比例、肤质、颜色及现有标志，"
+              "保持同一地点、姿态和时刻，不新增或重新设计身体结构。"
+              + identity_details
+              + "只换机位和取景："
+              + direction + "输出一张连续画面。")
+    if len(prompt) > limit:
+        raise FrameCapacity("变体取景提示超出图片模型限制")
+    return prompt
+
+
+def reference_revision_feedback(asset):
+    reference = asset.reference
+    return (reference.get("reference_contract", {}).get("revision_feedback")
+            or reference.get("revision_feedback") or ("" if reference.get("imported") else asset.feedback)).strip()
+
+
+def effective_form(asset, frame_data):
+    if asset.form:
+        return {**asset.form.model_dump(),
+                "silhouette": (frame_data or {}).get("revised_silhouette") or asset.form.silhouette}
+    return {}
+
+
+def variant_image_prompt(asset, index, spec, *, frame_data=None, fallback_frame=None, variant_brief=""):
+    explicit_frame = frame_data is not None
+    imported = asset.reference.get("imported")
+    frame_data = (frame_data or (asset.reference.get("reference_contract") or {}).get("frame")
+                  or (not imported and asset.preparation.get("reference_frame", {}).get("frame"))
+                  or fallback_frame)
+    form = effective_form(asset, frame_data)
+    revision = (frame_data or {}).get("appearance_revision")
+    override = asset.preparation.get("appearance_override")
+    feedback = override or (reference_revision_feedback(asset) if revision is None else revision)
+    if variant_brief:
+        # A different physical state is independent of the master image and its compiled description.
+        # The caller supplies identity, environment and the new state together.
+        if expression_issues(variant_brief):
+            raise ValueError("单张变体只接受一个时刻的画面描述")
+        phase = "。必须保留这一阶段的可见轮廓：" + form["silhouette"] if form else ""
+        inherited = (("。沿用同一素材在此阶段的设定，除非本变体明确修改：" + feedback)
+                     if feedback and (override or revision is not None) else "")
+        prompt = variant_brief.rstrip("。.") + inherited + phase + "。单帧、单一时刻、连续空间；无拼贴、文字、水印。"
+        if len(prompt) > spec.max_prompt_chars:
+            raise FrameCapacity("单张画面要求超出图片模型限制，请精简描述")
+        return prompt, {"variant_brief": variant_brief, "revision_feedback": variant_brief,
+                        **({"appearance_revision": feedback} if inherited else {}),
+                        **({"form": form} if form else {})}
+    # An explicit planning frame is a text fallback being checked before any new master exists.
+    use_master = variant_uses_master(asset, spec) and not explicit_frame
+    direction = variant_direction(asset.kind, index, use_master)
+    if form:
+        angles = ("正前方", "侧前方", "侧面", "逆光侧前方", "斜上方", "另一侧前方", "低位", "平视侧前方")
+        direction = f"相机移至{angles[index]}，保留整身、承重点与阶段特征，头面清晰可辨，保持同一时刻及空间关系。"
+        if use_master:
+            direction += "优先保留脸部可比角度；若机位要求会使关键轮廓不可辨，只做轻微偏移。角色保持原姿态，不要转头迎镜。"
+    contract = {"variation": direction, "variant_framing": True,
+                **({"form": form} if form else {}),
+                **({"revision_feedback": feedback} if feedback else {})}
+    if use_master:
+        return compile_master_variant(direction, spec.max_prompt_chars, identity_lock=MASTER_IDENTITY_LOCK), {
+            **contract, "variant_master": variant_master_source(asset.reference),
+            "variant_identity_lock": MASTER_IDENTITY_LOCK,
+            **({"frame": frame_data} if frame_data else {})}
     if frame_data:
         frame = Frame.model_validate(frame_data)
-        prompt, omitted = compile_variant(frame, spec.max_prompt_chars, direction)
-        return prompt, {"frame": frame.model_dump(), "variation": direction, "variant_framing": True,
-                        "omitted_optional_fields": omitted}
+        prompt, omitted = compile_variant(frame, spec.max_prompt_chars, direction, revision_feedback=feedback,
+                                          silhouette=form.get("silhouette", ""))
+        return prompt, {**contract, "frame": frame.model_dump(exclude_none=True), "omitted_optional_fields": omitted}
     # Imported and pre-contract references have no Frame; use their own source descriptions.
     details = "。".join(filter(None, (physical_details(x) for x in
-                      (asset.name, asset.description, asset.visual_prompt, asset.invariants, asset.feedback))))
-    prompt = direction + details + "。单帧、单一时刻、连续空间；无拼贴、文字、水印。"
+                      (asset.name, asset.description, asset.visual_prompt, asset.invariants))))
+    prompt = revision_clause(feedback) + direction + details + "。单帧、单一时刻、连续空间；无拼贴、文字、水印。"
     if len(prompt) > spec.max_prompt_chars:
         raise FrameCapacity("变体的主体与固定特征超出图片模型限制，请选择支持更长提示词的图片模型")
-    return prompt, {"variation": direction, "variant_framing": True}
+    return prompt, contract
 
 
 def validate_variant_capacity(project, asset, frame, spec):
     for index in range(project.brief.variants_per_asset):
         variant_image_prompt(asset, index, spec, frame_data=frame.model_dump())
+
+
+def compile_asset_frame(asset, frame, limit, variation="", *, feedback=""):
+    return compile_frame(frame, limit, variation, revision_feedback=feedback,
+                         silhouette=asset.form.silhouette if asset.form else "")
+
+
+def preceding_reference(asset):
+    history = asset.preparation.get("reference_history") or []
+    return history[-1].get("reference", {}) if history else {}
+
+
+def last_reference_findings(asset):
+    """Use only visible findings on this asset's preceding version."""
+    previous = preceding_reference(asset)
+    review = previous.get("visual_review") or {}
+    return [{"observed": check.get("evidence", "")[:500], "suggested_change": check.get("fix", "")[:300]}
+            for check in review.get("checks", [])
+            if check.get("status") == "issue"][:3]
 
 
 def reference_context(project):
@@ -134,9 +260,19 @@ def frame_sources(project, asset, script=""):
     # Scene frames can legitimately cite characters and props from the same project.
     # Keep asset boundaries: a quote cannot be assembled from two unrelated records.
     owners = [asset, *[other for other in project.assets if other.id != asset.id]]
+
+    def asset_source(owner):
+        fields = [owner.name, owner.description, owner.visual_prompt, owner.invariants, owner.feedback]
+        # The planner sees the structured appearance alongside the free-text fields.
+        # A verbatim quote from it is equally valid evidence.
+        if owner.form:
+            fields.extend((owner.form.identity, owner.form.silhouette))
+        if prior := owner.preparation.get("reference_revision_input"):
+            fields.append(prior)
+        return "\n".join(fields)
+
     return {
-        "asset": "\n\n".join("\n".join((a.name, a.description, a.visual_prompt, a.invariants, a.feedback))
-                            for a in owners),
+        "asset": "\n\n".join(asset_source(owner) for owner in owners),
         "project": "\n".join((project.brief.title, project.brief.source,
                               project.brief.requirements, project.brief.style)),
         "script": "\n".join([script, *[e["script"] for e in context["script"]]]),
@@ -166,6 +302,37 @@ def planning_task(project, batch, limit, *, issues=None, current=None):
     task += "\n原文中的实体名称候选（须同时存在于对应画面字段）：\n"
     task += json.dumps(frame_anchor_candidates(project), ensure_ascii=False)
     task += "\n引文只复制连续原句；镜号和时间范围不属于引文，不要加在摘录前。"
+    if any("visual_revision_input" in i[1] for i in batch):
+        task += (
+            "\n仅对含 visual_revision_input 的素材填写 appearance_revision（最多600字符）："
+            "用新的肯定式描述汇总仍适用于其他镜头和变体的主体身份、阶段外形、固定物件或空间特征。"
+            "优先把最新修改落实到 subject/setting/state 和 must_keep，替换冲突的旧结构，"
+            "并保留 visual_revision_input 中没有被改掉的视觉设定。"
+            "若用户只改取景、临时姿态或本图光线，只更新本帧；没有可继承变化时返回空字符串。"
+            "不要把机位、景别、画面摆位、时序或旧图缺陷写进 appearance_revision。"
+            "用户明确修订阶段轮廓时，最新设定优先于旧 form.silhouette 中冲突的部分；阶段与身份归属保留。"
+            "其余素材省略 appearance_revision。")
+    if edited := {a.id: last_reference_findings(a) for a, content, *_ in batch
+                  if content.get("feedback") and "visual_revision_input" in content}:
+        task += (
+            f"\n对有 feedback 且有 visual_revision_input 的素材，{REVISION_FOCUS_RULE}："
+            "一句正向、具体、可见的最终画面结果，说明要改变的位置、形状或关系，以及必要的保留边界。"
+            "例如修改面部时，分别写出脸部的骨相、五官比例和保留的特征位于哪里；只说“更像”或复述否定要求不够。"
+            "把这个结果写入 subject/state/setting 中对应的字段，长期特征同步到 must_keep 和 appearance_revision。"
+            "旧造型仅作对照，不在任何画面生成字段复述；主体名称只作身份锚点，先描述实际外形。"
+            f"{REVISION_RENDER_RULE}：主体从外观出发，不复制 subject 中会暗示旧外形的物种名或旧称，"
+            "用可见结构写清它是什么样子。把类比或否定换成肯定陈述；例如写额头、眼睑、鼻梁、嘴唇和下颌的具体比例，"
+            "不要用被替换掉的结构来描述缩短或消失的结果。这同样适用于 revision_focus 和阶段轮廓。"
+            "仅在上一版有实图问题、修改可以只重绘一个部位且其余画面应该保留时，填写 local_edit："
+            "只写要重绘的位置和重绘后的可见结构，写清保留的相邻识别特征和它们的位置。"
+            "不要重述被否定的结构、主体旧称或整张画面；有机位、姿态、场景或多处独立变化时省略 local_edit。"
+            "有 form 时必须返回 revised_silhouette：用完整、精简的正向描述保留未改的阶段轮廓，"
+            "替换冲突的局部，保留同一阶段。没有 form 时省略。"
+            "composition 和 lighting 均须填写，精简到能让改动在最终图片可辨；若仍需全身，优先让主体充满画幅，"
+            "让改动部位朝向相机或获得足够的照明，不新增分屏、特写插图或第二个时刻。"
+            "如有上一版实图问题，只采用与最新指令一致的观察与建议；最新指令优先。"
+            "\n按素材 ID 对应的上一版实图问题（空数组表示无可用问题）："
+            + json.dumps(edited, ensure_ascii=False))
     if issues:
         task += "\n仅修复以下素材的契约问题，已通过的素材无需返回：\n"
         task += json.dumps({"issues": issues, "current": current}, ensure_ascii=False)
@@ -208,8 +375,41 @@ def planning_issue_codes(problems):
 
 
 class ReferencePromptOperations:
+    async def variant_reference_input(self, asset, spec, contract):
+        master = asset.reference
+        if source := (contract or {}).get("variant_master"):
+            if not variant_uses_master(asset, spec, contract) or source != variant_master_source(master):
+                raise Conflict("变体使用的主参考图已更新，请按当前参考图重新生成")
+            # Seedream accepts archived pixels, so an expired supplier URL does not drop identity.
+            if master.get("file") and spec.provider == "seedream":
+                frame = self.media.new(".jpg")
+                try:
+                    path = await self.media.path_async(master["file"])
+                    if path.is_file():
+                        await self.media.run("-i", path, "-frames:v", 1, "-vf",
+                                             "scale=2048:2048:force_original_aspect_ratio=decrease",
+                                             "-q:v", 2, frame)
+                        data = await run_io(frame.read_bytes)
+                        return ["data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")]
+                finally:
+                    frame.unlink(missing_ok=True)
+            if self.settings.mode == "mock":
+                return []
+        elif not variant_uses_master(asset, spec, contract):
+            return None
+        url = await run_io(self.media.remote_url, master)
+        if source and not url:
+            raise Conflict(f"「{asset.name}」的主参考图无法读取，尚未提交变体生成")
+        return [url] if url else None
+
     def reset_reference_planning(self, project, asset, allow_paid_retry=False):
         """Respect explicit edits without losing unknown requests for other batch members."""
+        sync_key = asset.preparation.get("script_sync_request")
+        if sync_key and not allow_paid_retry and any(
+                (key == sync_key or cache.get("input_key") == sync_key) and cache["status"] == "submitting"
+                for key, cache in project.text_cache.items()):
+            raise Conflict("剧本同步原请求结果待核实；请核实后允许付费重试再修改素材")
+        asset.preparation.pop("script_sync_request", None)
         for owner in project.assets:
             request = owner.preparation.get("reference_request")
             if request and asset.id in request["fingerprints"]:
@@ -249,6 +449,8 @@ class ReferencePromptOperations:
                         and project.text_cache.get(previous["input_key"], {}).get("status") == "submitting"):
                     raise TextSubmissionUnconfirmed("原批次参考图规划请求待核实，未授权的素材不会重复付费")
         candidates = []
+        pending_ids = {asset_id for owner in project.assets
+                       for asset_id in owner.preparation.get("reference_request", {}).get("fingerprints", {})}
         for asset in assets:
             records = asset.variants if variants else [asset.reference]
             legacy = not variants and contaminated_reference(project, asset)
@@ -256,11 +458,32 @@ class ReferencePromptOperations:
                      or variants and len(records) < project.brief.variants_per_asset)
             if not fresh and not legacy:
                 continue
+            saved = asset.preparation.get("reference_frame", {})
+            if (not variants and asset.id not in pending_ids and "reference_revision_input" in asset.preparation
+                    and saved.get("fingerprint") and (saved.get("frame") or {}).get("appearance_revision") is not None):
+                # The revision owns this frame even after its script patch changes reference_context.
+                continue
+            if variants and asset.id not in pending_ids:
+                active_frame = (asset.reference.get("reference_contract") or {}).get("frame")
+                if active_frame or asset.reference.get("imported"):
+                    # A confirmed reference is the source of truth; do not independently replan it.
+                    continue
             content = asset.model_dump(include={"id", "kind", "name", "description",
-                                                "visual_prompt", "invariants", "feedback"})
+                                                "visual_prompt", "invariants", "feedback", "form"}, exclude_none=True)
+            schema = Frame.model_json_schema()
+            if not variants and "reference_revision_input" in asset.preparation:
+                content["visual_revision_input"] = asset.preparation["reference_revision_input"]
+            else:
+                schema["properties"].pop("appearance_revision", None)
+            if variants or not content.get("feedback") or "visual_revision_input" not in content:
+                for field in ("revision_focus", "revised_silhouette", "render_subject", "local_edit"):
+                    schema["properties"].pop(field, None)
+            else:
+                # Keep saved input envelopes comparable; findings are separate task context.
+                schema["previous_visual_findings"] = last_reference_findings(asset)
             fingerprint = hashlib.sha256(json.dumps(
                 {"context": context, "asset": content, "template": prompts.load("production/reference_plan.md"),
-                 "schema": Frame.model_json_schema()},
+                 "schema": schema},
                 sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             candidates.append((asset, content, fingerprint, legacy))
         missing = []
@@ -274,7 +497,7 @@ class ReferencePromptOperations:
                 if variants:
                     validate_variant_capacity(project, item[0], frame, spec)
                 else:
-                    compile_frame(frame, spec.max_prompt_chars, revision_feedback=asset.feedback)
+                    compile_asset_frame(item[0], frame, spec.max_prompt_chars, feedback=item[0].feedback)
             except ValueError:
                 missing.append(item)
         blocked = set()
@@ -305,7 +528,7 @@ class ReferencePromptOperations:
                                 if variants:
                                     validate_variant_capacity(project, asset, frame, spec)
                                 else:
-                                    compile_frame(frame, spec.max_prompt_chars, revision_feedback=asset.feedback)
+                                    compile_asset_frame(asset, frame, spec.max_prompt_chars, feedback=asset.feedback)
                             except ValueError:
                                 pass
                             else:
@@ -356,8 +579,15 @@ class ReferencePromptOperations:
                  "state": "动作刚开始，主体清晰可见",
                  "subject_anchor": {"source": "asset", "quote": a.name[:120]},
                  "setting_anchor": {"source": "asset", "quote": a.name[:120]},
-                 "evidence": [{"source": "asset", "quote": frame_sources(project, a)["asset"][:200]}]}
-                for a, *_ in batch]}
+                 "evidence": [{"source": "asset", "quote": frame_sources(project, a)["asset"][:200]}],
+                 **({"appearance_revision": (a.feedback or content["visual_revision_input"])[:600]}
+                    if "visual_revision_input" in content else {}),
+                 **({"revision_focus": a.feedback.strip()[:300],
+                     "render_subject": a.name[:120],
+                     "composition": "主体和改动部位清晰入画", "lighting": "改动部位照明清晰",
+                     **({"revised_silhouette": a.form.silhouette} if a.form else {})}
+                    if content.get("feedback") and "visual_revision_input" in content else {})}
+                for a, content, *_ in batch]}
             issues, compiled = {}, {}
             try:
                 result = await self.text(project, request["task"], ReferencePlan, mock)
@@ -379,7 +609,7 @@ class ReferencePromptOperations:
                         if variants:
                             validate_variant_capacity(project, asset, saved_frame, spec)
                         else:
-                            compile_frame(saved_frame, spec.max_prompt_chars, revision_feedback=asset.feedback)
+                            compile_asset_frame(asset, saved_frame, spec.max_prompt_chars, feedback=asset.feedback)
                         asset.preparation.pop("reference_plan_issue", None)
                         continue
                     except ValueError:
@@ -390,11 +620,38 @@ class ReferencePromptOperations:
                     unresolved.append((asset, content, fingerprint, legacy))
                     continue
                 sources = frame_sources(project, asset)
+                if "visual_revision_input" not in content:
+                    frame.appearance_revision = None
+                focused = (content.get("feedback") and "visual_revision_input" in content
+                           and REVISION_FOCUS_RULE in request["task"])
+                if not focused:
+                    frame.revision_focus = None
+                    frame.revised_silhouette = None
+                elif not asset.form:
+                    frame.revised_silhouette = None
+                render = focused and REVISION_RENDER_RULE in request["task"]
+                if not render:
+                    frame.render_subject = None
+                if not render or not last_reference_findings(asset):
+                    frame.local_edit = None
                 frame, metadata_repairs = normalize_frame_metadata(frame, sources, frame_anchor_candidates(project))
                 problems = frame_issues(frame, sources)
+                if "visual_revision_input" in content and frame.appearance_revision is None:
+                    problems.append("修改后的素材须填写 appearance_revision，仅修改本图取景时填空字符串")
+                if focused:
+                    if not frame.revision_focus:
+                        problems.append("缺少 revision_focus，须写出本次修改后能看见的具体结果")
+                    if asset.form and not frame.revised_silhouette:
+                        problems.append("缺少 revised_silhouette，须保留未改的阶段轮廓并更新冲突部分")
+                    if not frame.composition.strip() or not frame.lighting.strip():
+                        problems.append("修改后的构图与光线均须明确，让改动部位可见")
+                if render and not frame.render_subject:
+                    problems.append("缺少 render_subject，须正向描述实际外形，避免旧造型名称")
                 try:
-                    prompt, omitted = compile_frame(frame, spec.max_prompt_chars,
-                                                    revision_feedback=asset.feedback if not variants else "")
+                    prompt, omitted = compile_asset_frame(asset, frame, spec.max_prompt_chars,
+                                                          feedback=asset.feedback if not variants else "")
+                    if frame.local_edit and frame.revision_focus:
+                        compile_reference_edit(frame, spec.max_prompt_chars)
                     if variants:
                         validate_variant_capacity(project, asset, frame, spec)
                     compiled[asset.id] = (prompt, omitted)
@@ -407,7 +664,7 @@ class ReferencePromptOperations:
                     prompt, omitted = compiled[asset.id]
                     asset.preparation.pop("reference_plan_issue", None)
                     asset.preparation["reference_frame"] = {
-                        "fingerprint": fingerprint, "frame": frame.model_dump(), "prompt": prompt,
+                        "fingerprint": fingerprint, "frame": frame.model_dump(exclude_none=True), "prompt": prompt,
                         "checks": {"status": "validated", "scope": "text_contract",
                                    "omitted_optional_fields": omitted, "planning_rounds": request["round"],
                                    "metadata_repairs": metadata_repairs}}
@@ -445,16 +702,94 @@ class ReferencePromptOperations:
             owner.preparation["reference_request"] = request
             await run_io(self.save, project)
 
-    def reference_image_prompt(self, asset, limit, variation=""):
+    async def reference_edit_input(self, asset, spec, contract, *, boxes=()):
+        """Use archived pixels instead of an expiring provider URL for a localized redraw."""
+        previous = preceding_reference(asset)
+        filename = previous.get("file")
+        if (not filename or not (contract.get("frame") or {}).get("local_edit") or not last_reference_findings(asset)
+                or spec.provider != "seedream" or not getattr(spec, "max_reference_images", 0)):
+            return None
+        data = await self.reference_edit_pixels(filename, boxes=boxes)
+        return (filename, data) if data else None
+
+    async def reference_edit_pixels(self, filename, *, boxes=()):
+        frame = self.media.new(".jpg")
+        try:
+            path = await self.media.path_async(filename)
+            if not path.is_file():
+                return None
+            filters = [box.ffmpeg_box() for box in boxes] + ["scale=2048:2048:force_original_aspect_ratio=decrease"]
+            await self.media.run("-i", path, "-frames:v", 1, "-vf", ",".join(filters), "-q:v", 2, frame)
+            data = await run_io(frame.read_bytes)
+            return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+        except (KeyError, OSError, ValueError):
+            # The regular text path is still available if the source cannot be restored.
+            return None
+        finally:
+            frame.unlink(missing_ok=True)
+
+    async def prepare_reference_edit(self, project, job, asset, spec, contract, lock):
+        local = (contract.get("frame") or {}).get("local_edit")
+        history = asset.preparation.get("reference_history", [])[-3:]
+        mask_required = bool(local and last_reference_findings(asset) and any(
+            (item.get("reference", {}).get("reference_contract") or {}).get("local_edit_source")
+            for item in history))
+        source = await self.reference_edit_input(asset, spec, contract)
+        if not source:
+            if mask_required and self.settings.mode != "mock":
+                raise Conflict(LOCAL_EDIT_UNAVAILABLE)
+            return None
+        if not mask_required:
+            return (*source, [])
+        _, vision = self.settings.choose("text", project.brief)
+        if not getattr(vision, "supports_vision", False) or self.settings.mode == "mock":
+            if self.settings.mode == "mock":
+                return None
+            raise Conflict(LOCAL_EDIT_UNAVAILABLE)
+        task = (
+            "为局部重建定位输入图中应替换的实际结构。只返回 JSON regions 数组，无法确定时返回空数组。"
+            "left/top/right/bottom 为相对当前完整输入图的千分比整数，左上角 0,0，右下角 1000,1000。"
+            "每个分离部位单独框选，最多四框，任何单框和所有框的面积总和不得超过整图四分之一"
+            "（所有 bbox 宽×高合计 <= 250000）；不能用一个大框跨过中间要保留的身体。"
+            "每框完整覆盖相应旧结构并可少量留边。只局部留灰，其他区域保持不变。"
+            "例如只重建面部，就框住完整额头、眼鼻嘴和下颌；若旧耳或头骨轮廓也需替换，可纳入它们；"
+            "保留位于颈肩的装饰及身体。只根据实际图片定位目标，不根据文字猜坐标。"
+            "\n目标：" + local
+        )
+        async with lock:
+            await run_io(self.checkpoint, job, "定位并遮住上一版未改成功的区域：" + asset.name)
+            for attempt in range(2):
+                try:
+                    instruction = task if not attempt else task + "\n校正：为各分离部位分别给紧贴目标的小框。"
+                    result = await self.text(project, instruction, EditLocalization, {"regions": []}, images=[source[1]])
+                except (InterruptedError, Pending, TextSubmissionUnconfirmed):
+                    raise
+                except TextOutputError as error:
+                    self.failure_message(project, error, stage="reference_edit_localization", asset_id=asset.id)
+                    continue
+                if result.boxes():
+                    masked = await self.reference_edit_input(asset, spec, contract, boxes=result.boxes())
+                    if masked:
+                        return (*masked, result.boxes())
+                    break
+        raise Conflict(LOCAL_EDIT_UNAVAILABLE)
+
+    def reference_image_prompt(self, asset, limit, variation="", *, local_edit_source="", edit_boxes=()):
         if asset.reference.get("prompt"):
             return asset.reference["prompt"], asset.reference.get("reference_contract")
         saved = asset.preparation.get("reference_frame", {})
         if saved.get("frame"):
             frame = Frame.model_validate(saved["frame"])
             feedback = asset.feedback.strip() if fresh_record(asset.reference) else ""
-            prompt, omitted = compile_frame(frame, limit, variation, revision_feedback=feedback)
-            return prompt, {"frame": frame.model_dump(), "variation": variation,
+            if local_edit_source:
+                prompt, omitted = compile_reference_edit(frame, limit, masked=bool(edit_boxes)), []
+            else:
+                prompt, omitted = compile_asset_frame(asset, frame, limit, variation, feedback=feedback)
+            return prompt, {"frame": frame.model_dump(exclude_none=True), "variation": variation,
                             "fingerprint": saved["fingerprint"], "omitted_optional_fields": omitted,
+                            **({"local_edit_source": local_edit_source} if local_edit_source else {}),
+                            **({"local_edit_regions": [box.model_dump() for box in edit_boxes]} if edit_boxes else {}),
+                            **({"form": effective_form(asset, frame.model_dump())} if asset.form else {}),
                             **({"revision_feedback": feedback} if feedback else {})}
         # Old paid requests keep their original prompt and recovery identity.
         base = saved.get("prompt") or prompts.render("production/reference.md", visual=asset.visual_prompt,

@@ -10,7 +10,8 @@ STATIC = Path(__file__).resolve().parents[2] / "static"
 def register(router, service, runtime):
     @router.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC / "index.html", media_type="text/html")
+        # The entry point points to hashed assets and must revalidate after a build.
+        return FileResponse(STATIC / "index.html", media_type="text/html", headers={"Cache-Control": "no-cache"})
 
     @router.post(
         "/health",

@@ -136,6 +136,8 @@ class QualityDirectionOperations:
                 # One boundary repair can carry several complementary suggestions.
                 goal = "continuity"
             identity = {"category": issue.get("category", ""), "shots": sorted(targets), "goal": goal}
+            if issue.get("reference_asset_id"):
+                identity["reference_asset_id"] = issue["reference_asset_id"]
             key = "direction_" + hashlib.sha256(
                 json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:20]
             neighbors = set(targets)
@@ -212,6 +214,7 @@ class QualityDirectionOperations:
                 "fixed_boundary_contract": boundary_contract,
                 "applied_changes": {},
                 **({"cut_conflict": issue["cut_conflict"]} if issue.get("cut_conflict") else {}),
+                **({"reference_asset_id": issue["reference_asset_id"]} if issue.get("reference_asset_id") else {}),
             })
             seen[key] = directions[-1]
             directions[-1]["instruction"] = self.quality_direction_instruction(directions[-1])

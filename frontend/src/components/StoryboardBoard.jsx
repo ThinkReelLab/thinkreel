@@ -10,7 +10,8 @@ import { isActiveJob } from "../productionProgress";
 import { stageActivity } from "../stageActivity";
 import StageNotice from "./StageNotice";
 
-export default function StoryboardBoard({ snapshot, boardRef, target, confirm, busy, onVoice, onTryShot }) {
+export default function StoryboardBoard({ snapshot, boardRef, target, confirm, busy, onVoice, onTryShot,
+  onRemake, pendingRemake, onOriginal }) {
   const { project, jobs = [], next } = snapshot;
   const [episodeNumber, setEpisodeNumber] = useState(null);
   const [selection, setSelection] = useState({});
@@ -28,6 +29,7 @@ export default function StoryboardBoard({ snapshot, boardRef, target, confirm, b
   const number = episode.script.number;
   const speechCheck = snapshot.storyboard_checks?.[String(number)];
   const blocked = speechCheck?.status === "blocked";
+  const waitingReferences = speechCheck?.status === "references_pending";
   // #region debug-point B:storyboard-render
   if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("debugStoryboard")) fetch("http://127.0.0.1:7777/event", { method: "POST", body: JSON.stringify({ sessionId: "storyboard-confirmation-block", runId: new URLSearchParams(window.location.search).get("debugRun") || "pre-fix", hypothesisId: "B", location: "StoryboardBoard:render", msg: "[DEBUG] storyboard state", data: { status: speechCheck?.status || "missing", blocked } }) }).catch(() => {});
   // #endregion
@@ -44,6 +46,9 @@ export default function StoryboardBoard({ snapshot, boardRef, target, confirm, b
   const selectedOrder = selection[number] || items[0]?.shot.order || 1;
   const selected = items.find(item => item.shot.order === selectedOrder);
   const shot = selected?.shot;
+  const revisions = shot ? (episode.storyboard_revisions || []).flatMap(revision =>
+    (revision.previous || []).filter(previous => previous.id === shot.id)
+      .map(previous => ({ ...revision, previous }))).slice(-5).reverse() : [];
   // #region debug-point C:sound-editor
   if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("debugSpeech")) fetch("http://127.0.0.1:7778/event", { method: "POST", body: JSON.stringify({ sessionId: "speech-identity", runId: "post-fix", hypothesisId: "C", msg: "[DEBUG] storyboard sound editor", data: { shot: shot?.id, soundEditor: !!onVoice } }) }).catch(() => {});
   // #endregion
@@ -92,18 +97,34 @@ export default function StoryboardBoard({ snapshot, boardRef, target, confirm, b
         </div></div>
       {shot ? <>
         {!selected.draft && !episode.storyboard_approved && <div className="storyboard-confirmation">
-          <p>{blocked ? t("镜头 {0} 的参考覆盖、对白或画面需要调整。", [[...new Set(speechCheck.issues.map(issue => issue.order))].join("、")])
+          <p>{waitingReferences ? t("已有分镜和配音已保留。请先处理并确认参考素材：{0}。", [speechCheck.references.join("、")])
+            : blocked ? t("镜头 {0} 的参考覆盖、对白或画面需要调整。", [[...new Set(speechCheck.issues.map(issue => issue.order))].join("、")])
             : t("分镜内容已生成。请审阅本集全部镜头，确认后进入视频制作。")}</p>
           {!!speechCheck?.adaptations?.length && <p>{t("本集多人镜头将自动使用同供应商的兼容模型，单价不增加，保留全部人物参考。")}</p>}
           {blocked && <p>{t("确认后将先按模型能力调整拍法，并检查对白、画面与时间窗，通过后自动完成确认。参考素材会保留。")}</p>}
-          {shots.length === planned && confirm && <button className="continue" disabled={busy || jobs.some(isActiveJob)}
+          {!waitingReferences && <p className="muted">{t("确认时会自动复查分镜。若参考图有明确问题，系统会生成并复查替代图，可能产生模型费用；原图保留。")}</p>}
+          {shots.length === planned && confirm && !waitingReferences && <button className="continue" disabled={busy || jobs.some(isActiveJob)}
             onClick={() => confirm(number)}>{blocked ? t("确认并自动修复第 {0} 集分镜", [number]) : t("确认第 {0} 集分镜", [number])}</button>}
         </div>}
         <h4>{shot.beat}</h4>
-        {!selected.draft && episode.storyboard_approved && !shot.clip?.file && !shot.remote?.status && onTryShot &&
-          <button disabled={busy} onClick={() => onTryShot(number, shot.id)}>{t("试做此镜头")}</button>}
-        {!selected.draft && project.brief.voiceover && shot.narration?.trim() && onVoice &&
-          <button disabled={busy || jobs.some(isActiveJob)} onClick={() => onVoice(episode, shot)}>{t("调整本镜声音")}</button>}
+        {!selected.draft && <div className="storyboard-shot-actions">
+          {episode.storyboard_approved && !shot.clip?.file && !shot.remote?.status && onTryShot &&
+            <button disabled={busy} onClick={() => onTryShot(number, shot.id)}>{t("试做此镜头")}</button>}
+          {shot.clip?.file && onRemake && (!pendingRemake || (project.video_remake?.comparison_clip
+            && project.video_remake.shot_ids?.includes(shot.id) && project.video_remake.episode_numbers?.includes(number))) &&
+            <button className={pendingRemake ? "primary" : undefined} disabled={busy}
+              onClick={() => onRemake(episode, shot)}>{t(pendingRemake ? "按新要求重做" : "修改这一镜")}</button>}
+          {project.brief.voiceover && shot.narration?.trim() && onVoice &&
+            <button disabled={busy || jobs.some(isActiveJob)} onClick={() => onVoice(episode, shot)}>{t("调整本镜声音")}</button>}
+        </div>}
+        {!selected.draft && pendingRemake && (shot.clip?.file || project.video_remake?.shot_ids?.includes(shot.id)) &&
+          <div className="storyboard-remake-note">
+            <p className="muted">{t(project.video_remake?.comparison_clip && project.video_remake.shot_ids?.includes(shot.id)
+              && shot.clip?.file ? "重做会生成新的候选，保留当前候选和原作品。"
+              : "当前版本有待采用的候选。可以先采用候选，或回原作品重新修改拍法。")}</p>
+            {onOriginal && <button disabled={busy || jobs.some(isActiveJob)}
+              onClick={onOriginal}>{t("查看重做前的作品")}</button>}
+          </div>}
         <dl className="storyboard-fields">
           {[[t("画面与动作"), shot.visual], [t("景别与运镜"), shot.camera], [t("对白 / 旁白"), shot.narration || t("无对白 / 旁白")],
             ...(shot.subtitle_cues?.length ? [[t("画面字幕（不发声）"),
@@ -124,6 +145,19 @@ export default function StoryboardBoard({ snapshot, boardRef, target, confirm, b
           {(shot.preflight.warnings || []).map((warning, i) => <p className="muted" key={i}>{t(warning)}</p>)}
         </div>}
         {shot.video_prompt && <details className="storyboard-prompt"><summary>{t("查看视频生成提示词")}</summary><p>{shot.video_prompt}</p></details>}
+        {revisions.length > 0 && <details className="storyboard-prompt">
+          <summary>{t("本镜修改记录")}</summary>
+          {revisions.map(({ job_id, kind, feedback, previous }) => <details key={job_id}>
+            <summary>{feedback}</summary>
+            {kind === "prompt" ? <p>{previous.video_prompt || t("修改前尚未生成提示词")}</p>
+              : <dl className="storyboard-fields">
+                {[[t("画面与动作"), previous.visual], [t("景别与运镜"), previous.camera],
+                  [t("对白 / 旁白"), previous.narration], [t("声音设计"), previous.sound]]
+                  .filter(([, value]) => value).map(([label, value]) =>
+                    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+              </dl>}
+          </details>)}
+        </details>}
       </> : <div className="storyboard-empty">
         {activity ? <i className="reference-spinner" aria-hidden="true" /> : <span aria-hidden="true">▤</span>}
         <p>{activity ? activity.waiting ? t("本集分镜正在排队") : t("正在生成本集分镜") : t("这个镜头的内容尚未返回")}</p>

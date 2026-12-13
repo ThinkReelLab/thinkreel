@@ -42,6 +42,36 @@ export function referencePlanProblems(project, job) {
   });
 }
 
+export function storyboardQualityWait(project, job, referenceRepairs = {}, allowLegacy = false) {
+  if (job?.status !== "failed" || !job.id || job.storyboard_incident) return [];
+  return (project?.episodes || []).flatMap(episode => {
+    if (episode.storyboard_approved && job.stage === "storyboard") return [];
+    const draft = episode.storyboard_draft || {};
+    const state = draft.quality_optimization || {};
+    const referenceRecovery = draft.reference_recovery_job_id === job.id;
+    const legacy = allowLegacy && !draft.reference_recovery_job_id
+      && job.episode_numbers?.includes(episode.script.number)
+      && ["storyboard", "optimize", "auto"].includes(job.stage)
+      && /^(?:新参考图尚未通过画面复核。|分镜参考图与确认内容不一致。)/.test(job.error || "");
+    if (!referenceRecovery && !legacy && (state.job_id !== job.id || !["needs_edit", "paused"].includes(state.status))) return [];
+    return (episode.shots || []).filter(shot => !shot.clip?.file && !shot.remote?.task_id
+      && (!job.payload?.shot_ids?.length || job.payload.shot_ids.includes(shot.id))
+      && (referenceRepairs[shot.id]?.length || !legacy && shot.preflight?.status === "blocked"))
+      .map(shot => ({ episode: episode.script.number, shot, references: referenceRepairs[shot.id] || [] }));
+  });
+}
+
+export function historicalReferenceRepairs(job, waiting) {
+  if (job?.status !== "failed") return [];
+  const reports = new Map();
+  for (const { reference_report: report } of job.events || []) {
+    if (report?.shots) reports.set(report.episode, report.shots);
+  }
+  const currentIds = new Set(waiting.filter(item => item.references.length).map(item => item.shot.id));
+  return [...reports].flatMap(([episode, shots]) =>
+    shots.filter(row => !currentIds.has(row.shot_id)).map(row => ({ episode, ...row })));
+}
+
 export function historicalShots(project, job) {
   const shots = productionShots(project, job?.episode_numbers);
   if (!job) return shots.filter(item => item.playable || Object.keys(item.shot.remote || {}).length

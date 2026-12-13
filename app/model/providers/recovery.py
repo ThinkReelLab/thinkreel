@@ -148,8 +148,11 @@ def recover(content, schema):
                 return schema.model_validate(value)
             except ValidationError:
                 from app.domain.entities import ScriptOptions
+                from app.domain.visual import CastReview, VisualReview
                 if schema is ScriptOptions:
                     return ScriptOptions.recover_scope(value)
+                if schema in (VisualReview, CastReview):
+                    return schema.recover_feature_annotations(value)
                 raise
     except (ValueError, RecursionError, KeyError):
         return None

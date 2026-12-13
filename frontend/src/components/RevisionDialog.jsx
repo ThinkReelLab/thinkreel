@@ -22,11 +22,13 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
   const [acknowledged, setAcknowledged] = useState(false);
   const asset = item.type === "asset";
   const script = item.type === "script";
+  const direction = item.type === "script_options";
   const importing = asset && mode === "import";
   const valid = asset ? (importing ? !!url.trim() : !!visual.trim()) &&
     (!item.recovery?.unknown || acknowledged) : !!value.trim() && (!script || numbers.length > 0);
   const locked = saving || disabled;
-  const suggestions = script ? [t("剧情与人物"), t("对白与节奏"), t("开场与结尾")]
+  const suggestions = direction ? [t("方向标题"), t("首集样稿"), t("开场与结尾")]
+    : script ? [t("剧情与人物"), t("对白与节奏"), t("开场与结尾")]
     : asset ? [t("人物与服装"), t("构图与镜头"), t("色彩与光线")] : [t("画面与动作"), t("镜头节奏"), t("对白与旁白")];
 
   useEffect(() => {
@@ -62,7 +64,9 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
       <textarea id="revision-feedback" ref={element => { feedbackInput.current = element; }}
         value={value} maxLength={4000} disabled={locked}
         aria-describedby="revision-input-hint" aria-invalid={!!error}
-        placeholder={script
+        placeholder={direction
+          ? t("例如：围绕“如果智能进化的答案不是人类，而是它们？”改写标题和首集，在画面中展示它们第一次使用工具。")
+          : script
           ? t("例如：减少唱词，增加李二与魏征的互动；保留朝堂舞台设定，结尾呼应开场，每集控制在 60 秒。")
           : asset
           ? t("例如：眼睛长在动物头部，露出眼睑和轮廓；保留废墟与冷蓝灰侧光，去掉机械眼和发光环。")
@@ -101,7 +105,8 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
             stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z" />
           </svg>{t("创作调整")}</span>
-          <h2 id="revision-title">{t("修改")}{script ? t("这个剧本") : asset ? t("参考素材") : t("本集分镜")}</h2>
+          <h2 id="revision-title">{direction ? t(item.target ? "修改这个方向" : "修改全部方向")
+            : <>{t("修改")}{script ? t("这个剧本") : asset ? t("参考素材") : t("本集分镜")}</>}</h2>
           <p id="revision-description">{t("把想调整的细节写下来，让下一版更接近你的构想。")}</p>
         </div>
         <button type="button" className="revision-close" aria-label={t("关闭修改面板")}
@@ -109,7 +114,8 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
       </div>
       <div className="revision-body">
         <aside className="revision-context">
-          <span className="revision-section-label">{t("当前")}{script ? t("方案") : asset ? t("素材") : t("分镜")}</span>
+          <span className="revision-section-label">{direction ? t("当前方向")
+            : <>{t("当前")}{script ? t("方案") : asset ? t("素材") : t("分镜")}</>}</span>
           <h3>{item.name}</h3>
           {asset && <MediaPreview artifact={item.reference} kind="image" api={api} onError={setError} />}
           <p>{item.description}</p>
@@ -152,11 +158,14 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
                   : values.filter(value => value !== number))} />{t("第")}{number}{t("集")}</label>)}
           </fieldset>}
           {!asset && feedbackEditor()}
-          <p className="revision-next">{script
+          <p className="revision-next">{direction
+            ? t("可以修改标题、方向说明和首集样稿。上一版会保留，修改完成后可继续比较和选择。")
+            : script
             ? t("提交后自动调整并审稿。整份新版完成前保留当前剧本，完成后可对照上一版再选择。")
             : importing ? t("导入只归档图片，不调用图片生成模型。")
             : asset ? t("提交后自动生成此素材的新版参考图片，进度将在素材卡片中显示。将按模型价格预留费用，完成后请重新确认。此素材的变体和相关分镜需要重新生成。")
-              : t("保存后，点击「继续制作」{0}。", ["重新生成本集分镜"])}</p>
+              : t("提交后按反馈修改本集分镜，原稿保留。完成后请重新审阅。")}</p>
+          {asset && <p className="revision-next">{t("上一版参考图会保留。相关分镜和试配音会从当前制作中移除；全部参考图确认后，由你发起分镜重跑。")}</p>}
           {error && <p className="revision-error" role="alert">{t(error)}</p>}
         </div>
       </div>
@@ -165,8 +174,8 @@ export default function RevisionDialog({ item, value, onChange, onSubmit, onClos
         <div>
           <button type="button" disabled={saving} onClick={onClose}>{t("取消")}</button>
           <button type="submit" className="revision-save" disabled={locked || !valid}>
-            {saving ? t("正在提交…") : importing ? t("导入参考图片") : script ? t("提交剧本修改")
-              : asset ? t("提交修改并生成") : t("保存修改要求")}<span aria-hidden="true">{saving ? "◌" : "→"}</span>
+            {saving ? t("正在提交…") : importing ? t("导入参考图片") : direction ? t("提交方向修改") : script ? t("提交剧本修改")
+              : asset ? t("提交修改并生成") : t("提交分镜修改")}<span aria-hidden="true">{saving ? "◌" : "→"}</span>
           </button>
         </div>
       </div>

@@ -271,6 +271,12 @@ class VideoRecoveryOperations:
 
     def validate_single_video(self, project, episode, shot):
         """Authorize a saved shot without requiring unused assets or other video requests."""
+        from app.server.service.montage_service import remake_requires_original_job
+
+        remake = project.video_remake
+        if (not shot.clip and shot.id in remake.get("shot_ids", ())
+                and remake_requires_original_job(remake)):
+            raise Conflict("请在任务记录继续本镜头的原重做任务。")
         number = episode.script.number
         if not project.selected_script or not episode.storyboard_approved:
             raise ValueError(f"第 {number} 集分镜尚未确认")

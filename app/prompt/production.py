@@ -11,6 +11,7 @@ import re
 from typing import Literal
 
 from app.domain import Schema
+from app.domain.asset_visuals import VISUAL_REVISION_RULE, asset_prompt_context, related_form_revision
 from app.domain.entities import SpeechBeat
 from app.domain.commands import Cue
 from app.domain.narration import narration_budget, voice_window
@@ -165,6 +166,80 @@ def genre_guidance():
     return "\n\n" + render_template("production/genres.md")
 
 
+VISUAL_DESIGN = {
+    "script": (
+        "\n\n【可见兑现·剧本】从原文和用户要求识别本集不可替代的观看承诺。在正文相应节拍写清："
+        "观众先看见什么参照或预期，随后发生什么可见变化或揭示，最后看到什么具体结果、反应或证据。"
+        "剧本只约定看见什么、何时看见；必要时注明读图条件（例如必须看见整身、操作接触点或反应），"
+        "具体机位与运镜留给分镜。速度、尺度、情绪或可信度各有不同的画面证据，不能仅靠题材词、旁白或标题代替。"
+        "显著过程本身是承诺时保留过程和终态；只有结果重要时不强塞完整过程。纪实保留事实边界，"
+        "纯观察或留白题材也不强加反转、动作和高潮。"),
+    "script_review": (
+        "\n\n【可见兑现·剧本审查】对每个属于当前集的核心承诺，在实际正文找到起始参照、"
+        "应当可见的事件/过程、结果/反应或证据；对照开场承诺和结尾，而非只看梗概。"
+        "弱化为旁白、局部细节或气氛而导致承诺无法辨认时，引用当前段落，说明静音时观众会误读什么。"
+        "明确要求缺失写入 issues；已有等效画面证据则通过，不要求额外表演、运镜参数或新增题材套路。"
+        "复审用同一标准核对修订后的动作和前后条件，不以换形容词销项。"),
+    "storyboard": (
+        "\n\n【导演设计·分镜】先决定本镜让观众发现、比较、感受或理解什么，再选择机位。"
+        "用 beat 写本镜新增的信息；camera 写景别、观察方向和构图锚点。若移动有用，写起幅、由哪个可见动作触发、"
+        "移动方向和收幅应让什么可辨；如果位置不变更利于比较、观察表演或积累张力，就固定机位，让主体或画内关系变化。"
+        "按镜组设计信息顺序：何时建立空间，何时揭示关键证据，何时给结果或反应留出可读时间；"
+        "只选适用的镜头功能，不机械轮换景别，不连续复用无信息增量的推进。"
+        "沿用视线、屏幕方向和可辨锚点；确需转轴时先用中性机位或可见运动重建方位。"
+        "把关键证据放在观众能看见的比例和位置，避免被裁掉、遮挡、焦点转移或太早切走。"
+        "按镜头起拍状态选择实际素材和变体，按当前模型支持方式安排揭示，不用终态首帧替代尚需拍到的变化。"),
+    "storyboard_review": (
+        "\n\n【导演设计·分镜审查】对照剧本承诺和 draft.shots 的 beat、visual、camera、起止状态及"
+        "实际绑定参考，逐组判断观众会先看到什么、何时能看到关键证据、是否有时间读出结果。"
+        "检查视线和方位、画面主次、遮挡、收幅以及连续重复的拍法。只在镜头有信息损失时要求修正；"
+        "例如镜头推进把唯一证据裁掉、装饰性运动反复消耗时长、没有建立方位导致反打难读。"
+        "在 issues 中将有确切观看后果、值得自动修复的运镜弱点标为 major/editorial，"
+        "定位具体镜头并给出等效机位、触发时点或收幅；审美偏好和合理的固定镜头不构成缺陷。"
+        "绑定参考的计划不能当作实际图片证据；图片有已确认缺陷时核对它是否影响该镜功能。"),
+    "revision": (
+        "\n\n【导演设计·修订】保留已成立的可见承诺。只修妨碍理解、观察或情绪兑现的画面字段；"
+        "如果是机位问题，指出在当前动作和时长内可实现的起幅、触发、收幅或可见证据，"
+        "同步修复互相冲突的 camera/visual/起止状态以及确受影响的衔接，不额外堆运动。"
+        "剧本按动作和结果修订；不因分镜问题改写用户确认的剧情、台词或声音。"),
+    "execution": (
+        "\n\n【导演设计·执行】保留分镜已确认的观察方向、起幅、画面证据、运动动机、触发与收幅；"
+        "区分摄影机、主体和背景各自的运动。已指定全身、细节或对照参照时，"
+        "不得在关键时点裁切、遮挡或用风格与额外运镜覆盖它。"),
+}
+VISUAL_DESIGN_TEMPLATES = {
+    "production/script.md": "script",
+    "production/script_review.md": "script_review",
+    "production/script_recheck.md": "script_review",
+    "production/storyboard.md": "storyboard",
+    "production/storyboard_plan_repair.md": "revision",
+    "production/storyboard_visual_repair.md": "revision",
+    "production/script_patch.md": "revision",
+    "production/script_revision.md": "revision",
+    "production/script_revision_repair.md": "revision",
+    "production/creative_revision.md": "revision",
+    "production/execution.md": "execution",
+    "production/prompt_review.md": "execution",
+}
+BOUND_REFERENCE_HEADING = "\n\n【实际绑定的参考素材】"
+BOUND_REFERENCE_RULE = (
+    "\n只在当前镜头确实使用该参考，且画面证据与当前任务确有冲突时引用。"
+    "image_review=review 是抽样发现；pending 或缺省都不能证明图片有缺陷或已经验收。"
+    "单首帧续拍优先使用上一镜真实尾帧，不把静态素材当成该镜实拍首帧。")
+REFERENCE_REPAIR_GUIDANCE = (
+    "\n如果修复对象是图片本身且已有当前图像缺陷证据，location 写明使用该图的镜头 ID，"
+    "并返回 reference_asset_id（当前素材 ID）。fix 只描述替代图必须改变和保留的内容，"
+    "不要要求同时改旁白或分镜文字。分镜自身的问题单独列为另一项，不设置 reference_asset_id。")
+BOUND_REFERENCE_PATTERN = re.compile(
+    re.escape(BOUND_REFERENCE_HEADING) + r"\[[^\n]*\]" + re.escape(BOUND_REFERENCE_RULE))
+
+
+def without_visual_design(value):
+    for guidance in VISUAL_DESIGN.values():
+        value = value.replace(guidance, "")
+    return BOUND_REFERENCE_PATTERN.sub("", value)
+
+
 def render(name, **values):
     """同一次请求内选择类型；修订任务已带指南时不重复注入。
 
@@ -193,6 +268,9 @@ def render(name, **values):
             result += VISUAL_JOURNEY_GUIDANCE
     if name in {"production/script_review.md", "production/script_recheck.md"}:
         result += SCRIPT_REVIEW_IDENTITY_GUIDANCE
+    if design := VISUAL_DESIGN.get(VISUAL_DESIGN_TEMPLATES.get(name)):
+        if design not in result:
+            result += design
     return result
 
 
@@ -212,6 +290,11 @@ def legacy_prompt_variants(prompt, schema):
             if value not in seen:
                 seen.add(value)
                 variants.append(value)
+
+    if "【导演设计·" in prompt or "【可见兑现·" in prompt or BOUND_REFERENCE_HEADING in prompt:
+        add_variants(without_visual_design(value) for value in variants[:])
+    if REFERENCE_REPAIR_GUIDANCE in prompt:
+        add_variants(value.replace(REFERENCE_REPAIR_GUIDANCE, "") for value in variants[:])
 
     if schema.__name__ == "ScriptOptions":
         add_variants(value.replace(SCRIPT_OPTIONS_SCOPE_GUIDANCE, "") for value in variants[:])
@@ -316,6 +399,7 @@ class CreativeIssue(Schema):
     evidence: str = Field(min_length=1, max_length=500)
     fix: str = Field(min_length=1, max_length=500)
     cut_conflict: CutConflict | None = None
+    reference_asset_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("category", mode="before")
     @classmethod
@@ -509,10 +593,7 @@ def discover_prompt(project, notes=None):
 def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, video_constraints=None):
     count = project.brief.episode_seconds // project.brief.shot_seconds
     batch_size = batch_size or count
-    assets = [{"id": a.id, "kind": a.kind, "name": a.name, "description": a.description,
-               "invariants": a.invariants,
-               "variants": [{"index": i, "label": v.get("label")} for i, v in enumerate(a.variants)]}
-              for a in project.assets]
+    assets = [asset_prompt_context(a, variants=True, include_form=True) for a in project.assets]
     result = render("production/storyboard.md", request=context(project, include_source=True), number=episode.script.number,
                   script=episode.script.model_dump_json(), assets=json.dumps(assets, ensure_ascii=False),
                   count=count, start=start, end=start + batch_size - 1, duration=project.brief.shot_seconds,
@@ -521,6 +602,8 @@ def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, vi
                   history=json.dumps([s.model_dump(include={'order', 'visual', 'camera', 'start_state', 'end_state', 'continuity', 'beat', 'sound',
                                                           'narration', 'narration_start', 'audio_source', 'speech_plan', 'asset_ids', 'asset_variants'})
                                       for s in episode.shots[-12:]], ensure_ascii=False)) + "\n" + render("production/directing.md") + genre_guidance()
+    if any(a.get("appearance_revision") for a in assets):
+        result += "\n" + VISUAL_REVISION_RULE
     quality = project.script_quality.get(project.selected_script, {}).get(str(episode.script.number), {})
     if (quality.get("script_fingerprint") == hashlib.sha256(episode.script.model_dump_json().encode()).hexdigest()
             and quality.get("status") == "review"):
@@ -574,7 +657,11 @@ def execution_prompt(project, episode, context_episode=None):
         shot = neighbors.get(order)
         return shot.model_dump(include={"order", "visual", "camera", "start_state", "end_state", "continuity",
                                         "beat", "narration", "asset_ids"}) if shot else None
-    shots = json.dumps([{'shot_id': s.id, 'duration': s.duration,
+    def visual_assets(shot):
+        bound = [a for a in project.assets if a.id in shot.asset_ids]
+        return [asset_prompt_context(a, fields=("name", "invariants")) for a in project.assets
+                if a.id in shot.asset_ids or related_form_revision(a, bound)]
+    shots = [{'shot_id': s.id, 'duration': s.duration,
                      'visual': image_instruction_text(s.visual, project.assets),
                      'camera': camera_image_text(s, project.assets),
                      'start_state': image_instruction_text(s.start_state, project.assets),
@@ -584,6 +671,9 @@ def execution_prompt(project, episode, context_episode=None):
                      'speech_plan': [line.model_dump() for line in s.speech_plan] if s.speech_plan is not None else None,
                      'speech_beats': [beat.model_dump() for beat in s.speech_beats],
                      'dialogue': s.narration if project.brief.native_audio else "",
-                     'assets': [a.model_dump(include={'name', 'invariants'}) for a in project.assets
-                                                if a.id in s.asset_ids]} for s in episode.shots], ensure_ascii=False)
-    return render("production/execution.md", request=context(project), shots=shots) + "\n" + render("production/directing.md") + genre_guidance()
+                     'assets': visual_assets(s)} for s in episode.shots]
+    result = render("production/execution.md", request=context(project), shots=json.dumps(shots, ensure_ascii=False))
+    result += "\n" + render("production/directing.md") + genre_guidance()
+    if any(a.get("appearance_revision") for s in shots for a in s["assets"]):
+        result += "\n" + VISUAL_REVISION_RULE
+    return result

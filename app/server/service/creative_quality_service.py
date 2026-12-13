@@ -11,13 +11,16 @@ import re
 from copy import deepcopy
 
 from app.prompt import production as prompts
+from app.domain.asset_visuals import VISUAL_REVISION_RULE, asset_prompt_context, shot_asset_image
+from app.server.service.cast_reference import human_accepted_production_reference
 from app.domain.errors import TextSubmissionUnconfirmed
 from app.server.service.async_io import run_io
 from app.model.text_tasks import text_task, current_text_task
 from app.model.providers.text_output import TextOutputError
 from app.server.service.quality_direction_service import QualityDirectionOperations
 from app.server.service.quality_verification_service import QualityVerificationOperations
-from app.server.service.speech_beat_service import ensure_speech_beats, canonical_video_prompt, beat_window
+from app.server.service.reference_service import StoryboardReferencePending, VISUAL_REFERENCE_REPAIR_REQUIRED
+from app.server.service.speech_beat_service import ensure_speech_beats, canonical_video_prompt, beat_window, shot_remake_direction
 from app.server.service.script_gate_service import script_gate_findings
 from app.server.service.script_closure_service import (
     evidence_matches, quoted_fragments, same_issue, direction_key, direction_for_draft, script_advisory_reason,
@@ -46,7 +49,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
     QUALITY_REPAIR_TOTAL_ROUNDS = 18
     QUALITY_REVIEW_FORMAT_ROUNDS = 2
     QUALITY_OPTIMIZATION_VERSION = 5
-    QUALITY_STRUCTURAL_REVIEW_VERSION = 11
+    QUALITY_STRUCTURAL_REVIEW_VERSION = 12
     QUALITY_STAGNATION_LIMIT = 3
     QUALITY_CAPABILITY_VERSION = 3
 
@@ -104,26 +107,41 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         return candidates[0] if len(candidates) == 1 else None
 
     def quality_stalled_shot_ids(self, project, episode):
+        local = {shot.id for shot in episode.shots
+                 if not shot.remote and not shot.clip and shot.preflight.get("status") == "blocked"
+                 and (stamp := shot.preflight.get("stall_fingerprint"))
+                 and stamp == self.quality_stall_fingerprint(project, episode, shot)}
         state = episode.storyboard_draft.get("quality_optimization", {})
         if (state.get("status") != "needs_edit"
                 or state.get("version") != self.QUALITY_OPTIMIZATION_VERSION):
-            return set()
+            return local
         saved_scope = state.get("stalled_scope")
         scoped_ids = {item[0] for item in saved_scope} if saved_scope else None
         if saved_scope:
             if (state.get("fingerprint") != self.quality_optimization_fingerprint(project, episode)
                     or saved_scope != self.quality_edit_scope(episode, scoped_ids)):
-                return set()
+                return local
         elif (self.quality_convergence_state(project, episode, state).get("input_key")
               != state.get("convergence", {}).get("input_key")):
-            return set()
+            return local
         directions = state.get("directions", [])
         blocking = [d for d in directions if self.blocking_structural_issue(episode, d)]
         if not directions or (blocking and not any(d.get("editable_shot_ids") for d in blocking)):
-            return {s.id for s in episode.shots if s.preflight.get("status") == "blocked"
+            return local | {s.id for s in episode.shots if s.preflight.get("status") == "blocked"
                     and not s.preflight.get("reference_block")}
         affected = {sid for direction in blocking for sid in direction.get("editable_shot_ids", [])}
-        return affected if scoped_ids is None else affected & scoped_ids
+        return local | (affected if scoped_ids is None else affected & scoped_ids)
+
+    def quality_stall_fingerprint(self, project, episode, shot):
+        """Unrelated video prompts and distant shot edits cannot reopen a local stall."""
+        index = next(i for i, item in enumerate(episode.shots) if item.id == shot.id)
+        local = [item if item.id == shot.id else item.model_copy(
+            update={"video_prompt": "", "reference_overrides": {}})
+            for item in episode.shots[max(0, index - 1):index + 2]]
+        assets = {aid for item in local for aid in item.asset_ids}
+        return self.quality_optimization_fingerprint(
+            project.model_copy(update={"assets": [a for a in project.assets if a.id in assets]}),
+            episode.model_copy(update={"shots": local}))
 
     def require_quality_text_results(self, project, episode, targets, *, allow_local_recovery=False,
                                      allow_stalled_shots=False):
@@ -136,7 +154,10 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         cache = project.text_cache.get(key, {})
         if (not allow_stalled_shots and cache.get("status") not in {"received", "ready", "submitting", "invalid"}
                 and self.quality_stalled_shot_ids(project, episode).intersection(s.id for s in targets)):
-            if not (allow_local_recovery and self.recoverable_reference_quality_patch(project, episode, targets)):
+            if not (allow_local_recovery and (
+                    self.recoverable_reference_quality_patch(project, episode, targets)
+                    or any(self.superseded_mixed_reference_assets(project, s)
+                           or self.storyboard_reference_repairs(project, s) for s in targets))):
                 raise ValueError(self.quality_pause_message(state))
         if (cache.get("status") in {"received", "ready"}
                 and state.get("fingerprint") != self.quality_optimization_fingerprint(project, episode)):
@@ -162,6 +183,78 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                              if key in shot.voice}} if shot.voice.get("voice_id") else {}),
                 "speech_window": {"start": beat_window(shot)[0], "end": beat_window(shot)[1],
                                   "alignment": shot.narration_timing.get("cue", {}).get("alignment", "estimated")}}
+
+    def bound_reference_evidence(self, project, shots, *, video=False, priority_orders=()):
+        """Send only the chosen frames, and separate the plan from observed evidence."""
+        assets = {asset.id: asset for asset in project.assets}
+        actual_shots = {shot.id: shot for episode in project.episodes for shot in episode.shots}
+
+        def inputs(shot):
+            current = actual_shots.get(shot.get("id"))
+            if video and current:
+                # Never check images that the provider will not receive (capacity,
+                # role order, or first-frame continuation from an existing clip).
+                spec = self.settings.models.get(current.request.get("_model_id"))
+                if spec and not (current.continuity == "continue" and spec.reference_mode == "first_frame"):
+                    try:
+                        selected = self.video_reference_records(project, current)
+                    except ValueError:
+                        return  # Capability preflight owns invalid selections.
+                    for aid, image in selected:
+                        slot = self.reference_snapshot(aid, image, project, current)
+                        yield aid, slot["variant_index"], image
+                return
+            variants = shot.get("asset_variants") or {}
+            for aid in shot.get("asset_ids") or ():
+                if aid not in assets:
+                    continue
+                asset = assets[aid]
+                index = variants.get(aid)
+                if index is not None and not 0 <= index < len(asset.variants):
+                    continue
+                base = shot_asset_image(asset, index)
+                slot = self.reference_snapshot(aid, base, project)
+                yield aid, slot["variant_index"], current.reference_overrides.get(slot["key"], base) if current else base
+
+        records = {}
+        for shot in shots:
+            for asset_id, index, image in inputs(shot):
+                asset = assets[asset_id]
+                key = (asset_id, index, self.reference_fingerprint(image))
+                if key not in records:
+                    contract = image.get("reference_contract") or {}
+                    frame = contract.get("frame") or {}
+                    review = image.get("visual_review") or {}
+                    data = {"asset_id": asset_id, "variant_index": index, "shot_orders": []}
+                    if video:
+                        data["image_fingerprint"] = key[2]
+                    if form := (contract.get("form") or (asset.form.model_dump() if asset.form else None)):
+                        data["planned_form"] = form
+                    if state := (contract.get("variant_brief") or frame.get("state")):
+                        data["planned_state"] = state[:320]
+                    if variation := contract.get("variation"):
+                        data["planned_framing"] = variation[:280]
+                    if human_accepted_production_reference(project, asset, image):
+                        data["image_review"] = "human_accepted"
+                        data["accepted_image"] = key[2]
+                    elif status := review.get("status"):
+                        data["image_review"] = status
+                        if issue := next((c for c in review.get("checks", [])
+                                          if c.get("status") == "issue" and c.get("evidence")), None):
+                            data["observed_issue"] = issue["evidence"][:360]
+                    if review.get("status") == "sampled":
+                        if clear := next((c["evidence"] for c in review.get("checks", [])
+                                          if c.get("status") == "clear" and c.get("evidence")), None):
+                            data["observed_content"] = clear[:360]
+                    if len(data) > 3:
+                        records[key] = data
+                if key in records:
+                    records[key]["shot_orders"].append(shot["order"])
+        # Fixed neighbours only provide context; they cannot crowd out the actual targets.
+        priority_orders = set(priority_orders)
+        return sorted(records.values(), key=lambda row: (
+            priority_orders.isdisjoint(row["shot_orders"]),
+            not bool(row.get("observed_issue")), not bool(row.get("planned_form"))))[:24]
 
     @staticmethod
     def quality_continuity_constraints(shots, allowed):
@@ -241,13 +334,16 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
             "patch_hash": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
             "reason": feedback, "patches": payload}][-3:]
 
-    def storyboard_quality_ready(self, project, episode):
-        """Only current structural checks can authorize the handoff to production."""
-        return bool(episode.shots) and all(
+    def storyboard_quality_pending(self, project, episode, shots):
+        return [shot for shot in shots if not (
             shot.request and shot.preflight.get("status") == "passed"
             and shot.preflight.get("structural_review")
-            and shot.preflight.get("fingerprint") == self.preflight_fingerprint(project, episode, shot)
-            for shot in episode.shots if not shot.remote and not shot.clip)
+            and shot.preflight.get("fingerprint") == self.preflight_fingerprint(project, episode, shot))]
+
+    def storyboard_quality_ready(self, project, episode):
+        """Only current structural checks can authorize the handoff to production."""
+        return bool(episode.shots) and not self.storyboard_quality_pending(
+            project, episode, [s for s in episode.shots if not s.remote and not s.clip])
 
     async def prepare_storyboard_quality(self, project, episode, job):
         """Finish the shared repair gate during design, without submitting video."""
@@ -261,7 +357,11 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         self.require_quality_text_results(project, episode, targets)
         await run_io(self.checkpoint, job, f"第 {episode.script.number} 集："
                      "分镜交付前自动检查并修复动作、衔接、参考与声音时间轴，尚未提交视频")
-        await self.production_preflight(project, structural, [(episode, targets)], strict=False)
+        state = episode.storyboard_draft.get("quality_optimization", {})
+        recheck = (self.storyboard_quality_pending(project, episode, targets)
+                   if state.get("status") == "reference_recheck" else targets)
+        if recheck:
+            await self.production_preflight(project, structural, [(episode, recheck)], strict=False)
         repairable = [s.id for s in targets if not s.preflight.get("reference_block")]
         if any(s.preflight.get("status") == "blocked" and s.id in repairable for s in targets):
             await self.optimize_episode_preflight(project, episode, structural, shot_ids=repairable)
@@ -403,6 +503,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
             "models": {key: spec.model_dump() for key, spec in self.settings.models.items()},
             "mode": self.settings.mode,
         }
+        if overrides := {s.id: s.reference_overrides for s in episode.shots if s.reference_overrides}:
+            content["reference_overrides"] = overrides
         def canonical(value):
             if isinstance(value, dict):
                 return {key: canonical(item) for key, item in value.items()}
@@ -483,6 +585,11 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
 
     async def recover_reference_quality_patch(self, project, episode, targets, job):
         """Reuse validated saved changes while retaining every unresolved direction."""
+        if any(self.superseded_mixed_reference_assets(project, shot)
+               or any(target.get("mixed_review")
+                      for target in self.storyboard_reference_repairs(project, shot).values())
+               for shot in targets):
+            return  # An old text patch must not copy a confirmed image defect into the plan.
         await self.recover_quality_subtitles(project, episode, targets, job)
         recovered = self.recoverable_reference_quality_patch(project, episode, targets)
         if recovered is None:
@@ -618,6 +725,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         # patch does not change inputs and needs another repair, not another review.
         checked_fingerprints = None
         applied_round = None
+        reference_recheck = episode.storyboard_draft.get("quality_optimization", {}).get("status") == "reference_recheck"
         if (any(s.preflight.get("technical_issues") for s in targets)
                 and all(self.blocking_structural_issue(episode, issue) for s in targets
                         for issue in s.preflight.get("technical_issues", []))
@@ -634,7 +742,10 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
             review_job = {**job, "_quality_structural_repair": True, "_quality_directions": directions}
             current_fingerprints = [self.preflight_fingerprint(project, episode, s) for s in targets]
             if not reusable_pending and current_fingerprints != checked_fingerprints:
-                await self.production_preflight(project, review_job, [(episode, targets)], strict=False)
+                recheck = self.storyboard_quality_pending(project, episode, targets) if reference_recheck else targets
+                if recheck:
+                    await self.production_preflight(project, review_job, [(episode, recheck)], strict=False)
+                reference_recheck = False
                 checked_fingerprints = [self.preflight_fingerprint(project, episode, s) for s in targets]
                 # Preflight can normalize audio plans and canonical prompts. Track
                 # the actual repair input after that normalization, not its old draft.
@@ -642,6 +753,13 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 convergence.update({key: current_input[key] for key in ("input_key", "fingerprint", "scope")})
             blocked = (targets if reusable_pending
                        else [s for s in targets if s.preflight.get("status") == "blocked"])
+            if not reusable_pending and any(self.storyboard_reference_repairs(project, s) for s in blocked):
+                if await self.repair_storyboard_reference_quality(project, episode, blocked, job):
+                    checked_fingerprints = None
+                    reference_recheck = True
+                    directions = episode.storyboard_draft.get("quality_optimization", {}).get("directions", [])
+                    continue
+                raise StoryboardReferencePending(VISUAL_REFERENCE_REPAIR_REQUIRED)
             if applied_round is not None:
                 remaining = self.build_quality_directions(
                     episode, [i for s in blocked for i in s.preflight.get("technical_issues", [])],
@@ -710,6 +828,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 if shot.id in allowed:
                     context_ids.update(s.id for s in original.shots[max(0, index - 1):index + 2])
             context_assets = {aid for s in original.shots if s.id in context_ids for aid in s.asset_ids}
+            visual_assets = [asset_prompt_context(a) for a in project.assets
+                             if a.id in context_assets or a.kind == "character"]
             task = (
                 "修复生成前技术问题，直接修改分镜的画面、运镜、起始/结束状态、衔接方式、节拍和声效。"
                 "补足有依据的空间/时间转场，简化动作密度并明确动作时间，保持剧本事实和剧情结果。"
@@ -721,10 +841,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 "已提交或已完成镜头以及范围外镜头逐字段保留，围绕它们调整相邻未提交镜头。"
                 "只允许修改这些镜头：" + json.dumps(sorted(allowed), ensure_ascii=False)
                 + "\n已确认剧本：" + episode.script.model_dump_json()
-                + "\n参考素材固定设定：" + json.dumps([
-                    a.model_dump(include={"id", "kind", "name", "description", "invariants"})
-                    for a in project.assets if a.id in context_assets or a.kind == "character"],
-                    ensure_ascii=False)
+                + "\n参考素材固定设定：" + json.dumps(visual_assets, ensure_ascii=False)
+                + ("\n" + VISUAL_REVISION_RULE if any(a.get("appearance_revision") for a in visual_assets) else "")
                 + "\n全集剧情节拍（用于远距离伏笔与结果核对）："
                 + json.dumps([s.model_dump(include={"id", "order", "beat", "narration"})
                               for s in original.shots], ensure_ascii=False)
@@ -735,6 +853,10 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 + "\n逐镜参考硬约束："
                 + json.dumps(self.quality_reference_constraints(project, original.shots, allowed),
                              ensure_ascii=False)
+                + "\n实际视频参考及画面事实："
+                + json.dumps(self.bound_reference_evidence(project, [
+                    s.model_dump(include={"id", "order", "asset_ids", "asset_variants"})
+                    for s in original.shots if s.id in allowed], video=True), ensure_ascii=False)
                 + "\n逐对衔接硬约束（不可修改端原值必须保留）："
                 + json.dumps(self.quality_continuity_constraints(original.shots, allowed), ensure_ascii=False)
                 + "\n执行优先级：固定字段、已完成镜头的真实状态和模型能力高于审稿具体措辞。"
@@ -742,6 +864,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 "具名人物实际出镜必须绑定其已确认人物参考；不得只写姓名而省略参考。"
                 "手、脸或身体局部入画也计作人物出镜；单人物参考镜头不得加入第二个人物的身体局部。"
                 "需要交代同一空间时优先使用已有道具、光线和构图，不新增未确认台词。"
+                "不要把图像质检的缺陷句或已淘汰变体的观察写进拍摄设计。"
+                "将污染的 visual/start_state 等同步改成当前已选参考可兑现的正向动作，保留原有剧情与创作意图。"
             )
             strategy = (
                 "一次落实全部优化方向：关联镜头共同修复，同镜的画面、运镜和起止状态同步统一；"
@@ -863,6 +987,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 episode, blocked_ids)
         for shot in targets:
             if shot.preflight.get("status") == "blocked":
+                if stalled:
+                    shot.preflight["stall_fingerprint"] = self.quality_stall_fingerprint(project, episode, shot)
                 shot.preflight["optimization"] = {
                     "status": "needs_edit" if stalled else "paused", "message": message}
                 shot.preflight["remedies"] = [
@@ -926,6 +1052,22 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
         brief = prompts.context(project, include_source=True)
         prompt = prompts.render(template, request=brief,
                                 content=json.dumps({"scope": scope, **content}, ensure_ascii=False))
+        draft_shots = content.get("draft", {}).get("shots")
+        if draft_shots and not script_review and template == "production/creative_review.md":
+            prompt += prompts.VISUAL_DESIGN["storyboard_review"]
+        if shots := (draft_shots or content.get("confirmed", {}).get("shots")):
+            technical = template == "production/technical_review.md"
+            provided = content.get("confirmed", {}).get("current_reference_evidence") if technical else None
+            evidence = provided if provided is not None else self.bound_reference_evidence(project, shots, video=technical)
+            if evidence:
+                if provided is None:
+                    prompt += prompts.BOUND_REFERENCE_HEADING + json.dumps(evidence, ensure_ascii=False)
+                prompt += prompts.BOUND_REFERENCE_RULE
+                if any(row.get("image_review") == "human_accepted" for row in evidence):
+                    prompt += ("\nimage_review=human_accepted 表示用户已经确认当前原图的实际造型。"
+                               "不要因旧设定或审美差异要求重绘这张图；仍须检查镜头自身的身份连贯与技术可执行性。")
+                if template == "production/technical_review.md" and any(row.get("observed_issue") for row in evidence):
+                    prompt += prompts.REFERENCE_REPAIR_GUIDANCE
         directions = content.get("confirmed", {}).get("repair_directions", [])
         if script_directions:
             legacy_content = {k: v for k, v in content.items() if k != "script_repair_directions"}
@@ -2432,8 +2574,7 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 "shots": [self.quality_shot_content(s, fields) for s in batch],
                 "neighbors": [self.quality_shot_content(s, fields) for s in
                               episode.shots[max(0, start - 2):start] + episode.shots[start + 20:start + 22]],
-                "assets": [a.model_dump(include={"id", "kind", "name", "description", "invariants"})
-                           for a in project.assets if a.id in assets],
+                "assets": [asset_prompt_context(a) for a in project.assets if a.id in assets],
                 "audio_contract": {
                     "native_audio": project.brief.native_audio,
                     "voiceover": project.brief.voiceover,
@@ -2449,6 +2590,25 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
             scope = f"第 {episode.script.number} 集镜头 {batch[0].order}–{batch[-1].order}生成前"
             content["editable_shot_ids"] = [s.id for s in editable]
             content["fixed_shot_ids"] = [s.id for s in episode.shots if s.id not in target_ids]
+            if directions := {s.id: direction for s in editable if (direction := shot_remake_direction(project, s))}:
+                content["user_visual_revisions"] = directions
+                content["user_visual_revision_rule"] = (
+                    "user_visual_revisions 是用户对候选片段确认的实际拍法，按它核对镜内动作、机位与时序。"
+                    "旧 visual/camera 只补充未被改动的细节；不能仅因新拍法与旧版不同就报技术问题。"
+                    "仍须检查人物身份、参考能力、声音、时长和跨镜交接。")
+            evidence = self.bound_reference_evidence(project, content["shots"], video=True,
+                                                     priority_orders=[s.order for s in editable])
+            if accepted := [row for row in evidence
+                            if row.get("image_review") == "human_accepted"]:
+                content["accepted_image_evidence"] = accepted
+                content["accepted_image_rule"] = (
+                    "人工确认的图片按当前画面保留。取景、姿态和布景偏好不要求重画已认可的图；"
+                    "同一参考可用于不同视频机位。若实际镜头描述本身有技术矛盾，请单列镜头字段和可执行的改法。")
+            if job.get("_quality_structural_repair"):
+                content["current_reference_evidence"] = evidence
+                content["reference_review_rule"] = (
+                    "current_reference_evidence 只包含实际用于视频的参考。以当前图像为准，不沿用旧图缺陷；"
+                    "仍有冲突须指出当前证据。不用参考图时，不得从 asset_variants 推断首帧画面。")
             content["boundary_constraints"] = self.quality_continuity_constraints(
                 episode.shots, {s.id for s in editable})
             content["repair_feasibility_contract"] = (

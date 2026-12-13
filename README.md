@@ -87,6 +87,8 @@ Open <http://127.0.0.1:18099/?lang=en> and select **The Last Light · Offline de
 ```mermaid
 flowchart LR
     A["Story / text / idea"] --> B["Three initial directions"]
+    B --> V["Revise one or all directions in natural language"]
+    V --> B
     B --> C{"Choose direction"}
     C --> SC["Expand selected script and review"]
     SC --> D["Character and scene references"]
@@ -100,6 +102,19 @@ flowchart LR
 ```
 
 Script selection, asset approval and storyboard approval are the main creative checkpoints. Automatic production waits when confirmation is required. Review suggestions and technical conflicts remain inspectable. Recovery checks existing jobs first; unknown submissions require verification or explicit authorization for another paid request.
+
+Before choosing, use **Request changes** on a card, select **Revise all directions**, or say in chat: “Rename the second direction to ‘What if intelligence evolved in them instead of us?’ and keep the script unchanged.” You can also ask all three directions to share a premise while keeping distinct first episode samples. Previous versions stay available for comparison, and only the direction you choose is expanded into a full script.
+
+Once production starts, you can keep editing the project from chat. Name the asset, episode, or shot and say what should stay:
+
+| Stage | Example chat request |
+| --- | --- |
+| References and variants | Create a new candidate for the lab’s second variant. Use cool blue light and keep the metal walls. |
+| Storyboard and video prompts | Use a low angle only for episode 1, shot 3. / Edit this shot’s video prompt without generating footage. |
+| Video clips | Remake episode 1, shot 3, with darker lighting and keep the original version. |
+| Voice, mixing, and captions | Slow the narration in episode 1, shot 3. / Mix my uploaded music into episode 1, turn off captions, and keep the footage. |
+
+Scoped edits affect the named shots or episodes. Remakes keep the original production, and retries that can incur additional charges require confirmation. Changing a shared reference may require new storyboards; chat explains the impact first.
 
 ## Quick start
 
