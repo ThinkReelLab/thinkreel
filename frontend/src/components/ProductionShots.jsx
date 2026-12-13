@@ -5,7 +5,7 @@
 
 import { t } from "../i18n.js";
 
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { MediaPreview } from "./MediaPreview";
 import { productionShots } from "../productionShots";
 

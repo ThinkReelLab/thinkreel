@@ -656,6 +656,8 @@ dialog.revision-dialog.editing-dialog { width: min(1040px, calc(100vw - 40px)); 
 .editing-controls fieldset.editing-generation { border-color: var(--accent); background: rgba(191, 230, 91, .035); }
 .editing-generation .primary { width: 100%; }
 .editing-status { padding: 0 28px; font-size: 13px; }
+.editing-status .revision-error { color: #f0a49c; }
+.editing-cue :is(input[type=number], textarea)[aria-invalid="true"] { border-color: #f0a49c; }
 @media (max-width: 680px) {
   .editing-body { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
   dialog.revision-dialog.editing-dialog { width: calc(100vw - 24px); }

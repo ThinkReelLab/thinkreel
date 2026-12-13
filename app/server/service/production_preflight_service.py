@@ -12,6 +12,7 @@ import base64
 import mimetypes
 
 from app.domain.asset_visuals import shot_asset_image
+from app.domain.production_scope import scoped_assets
 from app.domain.narration import AUDIO_TOLERANCE_SECONDS, estimate_narration, narration_cue, voice_window, needs_voice
 from app.domain.errors import Pending
 from app.model.providers.factory import create_provider as Provider
@@ -39,7 +40,8 @@ class ProductionPreflightOperations:
                    "script": episode.script.model_dump(),
                    "shots": [s.model_dump(include=fields | ({"subtitle_cues"} if s.subtitle_cues else set()))
                              for s in episode.shots],
-                   "assets": [a.model_dump() for a in project.assets],
+                   "assets": [a.model_dump(exclude={"episode_numbers"}) for a in scoped_assets(
+                       project, [episode.script.number])],
                    "model": spec.model_dump(), "speech": speech.model_dump() if speech else None,
                    "shot": shot.id, "voice": shot.voice, "reference_overrides": shot.reference_overrides}
         def canonical(value):

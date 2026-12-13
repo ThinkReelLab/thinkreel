@@ -13,6 +13,7 @@ from typing import Literal
 from app.domain import Schema
 from app.domain.asset_visuals import VISUAL_REVISION_RULE, asset_prompt_context, related_form_revision
 from app.domain.entities import SpeechBeat
+from app.domain.production_scope import planning_assets
 from app.domain.commands import Cue
 from app.domain.narration import narration_budget, voice_window
 from pydantic import AliasChoices, ConfigDict, Field, field_validator
@@ -25,6 +26,12 @@ GENRE_TEMPLATES = {
     "production/script_patch.md",
     "production/script_review.md", "production/script_recheck.md",
 }
+DISCOVERY_SCOPE = "\n每项素材用 episode_numbers 列出剧本明确需要它的集号；共享风格或归属不确定时留空。"
+TAKE_DIRECTION = (
+    "\n为每个镜头选择能让观众看清故事变化的拍法。连续形变拍同一主体的触发、结构改变、用新结构完成动作，"
+    "保持关键部位可见；只有剧本要求跳过时间才在镜间切换。群像收束交代人物各自位置与共同动作。"
+    "运镜写触发、方向和停点；口播或对白可固定观察，避免为运镜而运镜。"
+)
 CRAFT_TEMPLATES = GENRE_TEMPLATES | {
     "production/script.md", "production/storyboard.md",
     "production/storyboard_plan_repair.md", "production/script_revision.md",
@@ -291,6 +298,9 @@ def legacy_prompt_variants(prompt, schema):
                 seen.add(value)
                 variants.append(value)
 
+    for guide in (TAKE_DIRECTION, DISCOVERY_SCOPE):
+        if guide in prompt:
+            add_variants(value.replace(guide, "") for value in variants[:])
     if "【导演设计·" in prompt or "【可见兑现·" in prompt or BOUND_REFERENCE_HEADING in prompt:
         add_variants(without_visual_design(value) for value in variants[:])
     if REFERENCE_REPAIR_GUIDANCE in prompt:
@@ -587,13 +597,13 @@ def script_prompt(project, source, number=1, anchors=None, notes=None, *, option
 def discover_prompt(project, notes=None):
     scripts = [e.script.model_dump() for e in project.episodes]
     return render("production/discover.md", request=context(project, include_source=True), scripts=json.dumps(scripts, ensure_ascii=False),
-                  notes=json.dumps(notes or [], ensure_ascii=False))
+                  notes=json.dumps(notes or [], ensure_ascii=False)) + DISCOVERY_SCOPE
 
 
 def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, video_constraints=None):
     count = project.brief.episode_seconds // project.brief.shot_seconds
     batch_size = batch_size or count
-    assets = [asset_prompt_context(a, variants=True, include_form=True) for a in project.assets]
+    assets = [asset_prompt_context(a, variants=True, include_form=True) for a in planning_assets(project, episode)]
     result = render("production/storyboard.md", request=context(project, include_source=True), number=episode.script.number,
                   script=episode.script.model_dump_json(), assets=json.dumps(assets, ensure_ascii=False),
                   count=count, start=start, end=start + batch_size - 1, duration=project.brief.shot_seconds,
@@ -614,7 +624,7 @@ def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, vi
             + "\n先结合当前完整剧本核查原问题是否成立，仅处理当前真实问题。"
             "优先用明确空间锚点、镜内节拍和可见动作落实；不照搬旧 fix，不恢复已删除动作，"
             "不得改变用户固定内容或声音设置。已成立表达保留，相互矛盾的建议按用户要求裁决。")
-    return result
+    return result + TAKE_DIRECTION
 
 
 class PromptItem(Schema):
@@ -676,4 +686,4 @@ def execution_prompt(project, episode, context_episode=None):
     result += "\n" + render("production/directing.md") + genre_guidance()
     if any(a.get("appearance_revision") for s in shots for a in s["assets"]):
         result += "\n" + VISUAL_REVISION_RULE
-    return result
+    return result + TAKE_DIRECTION

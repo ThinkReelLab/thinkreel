@@ -19,6 +19,9 @@ from app.domain.asset_visuals import (
 from app.domain import Asset, AssetSpec, Discovery, Episode, EpisodeScript, ScriptCandidate, PostProcess, ScriptResult, Shot, Stage, uid
 from app.domain.entities import ScriptOptions
 from app.domain.errors import Pending, TextSubmissionUnconfirmed
+from app.domain.production_scope import scoped_assets, planning_assets
+from app.model.providers.image_error import confirmed_image_rejection
+from app.server.service.continuous_motion import first_take, take_challenge, motion_target
 from app.model.call_logging import diagnostic_context
 from app.model.text_tasks import text_task
 from app.server.service.reference_prompt_service import (
@@ -70,8 +73,7 @@ class StageOperations:
         await run_io(self.checkpoint, job, "三个初稿已就绪，请选择一个方向")
 
     async def image_stage(self, project, job, stage):
-        assets = [a for a in project.assets if stage != Stage.REFERENCES
-                  or not job.get("payload", {}).get("asset_ids")
+        assets = [a for a in project.assets if not job.get("payload", {}).get("asset_ids")
                   or a.id in job["payload"]["asset_ids"]]
         cast_assets = [a for a in assets if a.cast and (not job.get("_automatic") or not cast_refresh_block(a))
                        ] if stage == Stage.REFERENCES else []
@@ -134,6 +136,7 @@ class StageOperations:
         state_lock = asyncio.Lock()
         stopped = asyncio.Event()
         errors = []
+        rejected = []
 
         async def worker():
             while not stopped.is_set():
@@ -176,6 +179,11 @@ class StageOperations:
                         await self.image_with_recovery(project, job, asset, record, prompt, purpose,
                                                        references=references, state_lock=state_lock)
                 except Exception as error:
+                    # A final provider rejection is local. Keep the global stop for unknown
+                    # submissions, budget, cancellation, storage and configuration errors.
+                    if record.get("status") == "failed" and confirmed_image_rejection(record):
+                        rejected.append(error)
+                        continue
                     errors.append(error)
                     stopped.set()
                     return
@@ -209,7 +217,10 @@ class StageOperations:
                 if asset.id not in blocked_plans:
                     await self.sync_saved_reference_script(project, job, asset)
             for asset in cast_assets:
-                await self.generate_cast_reference(project, job, asset, image_spec)
+                if not rejected or all(self.asset(project, aid).reference.get("status") == "ready" for aid in asset.cast):
+                    await self.generate_cast_reference(project, job, asset, image_spec)
+        if rejected:
+            raise rejected[0]
         if blocked_plans:
             raise ReferencePlanBlocked()
 
@@ -342,7 +353,7 @@ class StageOperations:
                     return
                 await run_io(self.checkpoint, job, reason)
                 if next_stage is None:
-                    if (all(a.approved for a in project.assets)
+                    if (all(a.approved for a in scoped_assets(project, selected))
                             and all(self.episode(project, n).storyboard_approved for n in selected)
                             and any(not s.clip and not s.remote and s.request
                                     and s.preflight.get("status") == "blocked"
@@ -359,8 +370,18 @@ class StageOperations:
                     targets = [n for n in selected if not self.unadopted_shot_revision(project, n)
                                and self.export_ready(project, self.episode(project, n))]
                 step = {**job, "stage": next_stage.value, "episode_numbers": targets, "_automatic": True}
-                if cast_refresh:
-                    step["payload"] = {**job["payload"], "asset_ids": [a.id for a in cast_refresh_targets(project)]}
+                if next_stage in {Stage.REFERENCES, Stage.VARIANTS}:
+                    assets = scoped_assets(project, selected)
+                    if cast_refresh:
+                        refresh = {a.id for a in cast_refresh_targets(project)}
+                        assets = [a for a in assets if a.id in refresh]
+                    elif next_stage == Stage.VARIANTS:
+                        assets = self.pending_variant_assets(project, selected)
+                    else:
+                        assets = [a for a in assets if a.reference.get("status") != "ready" or
+                                  not a.approved and a.reference.get("visual_review_required")
+                                  and not a.reference.get("visual_review")]
+                    step["payload"] = {**job["payload"], "asset_ids": [a.id for a in assets]}
                 await self.execute(step)
                 if next_stage == Stage.SCRIPT and project.script_choice:
                     return
@@ -399,7 +420,10 @@ class StageOperations:
             if operation != "check":
                 self.validate_single_video(project, episode, shot)
         else:
-            self.validate_stage(project, stage, numbers)
+            if payload.get("asset_ids"):
+                self.validate_stage(project, stage, numbers, image_ids=payload["asset_ids"])
+            else:
+                self.validate_stage(project, stage, numbers)
         await run_io(self.checkpoint, job, "开始 " + stage.value, stage.value)
         notes = (await run_io(self.creative_notes, project.id,
                              (job.get("payload", {}).get("script_context_at", job["created_at"])
@@ -586,6 +610,10 @@ class StageOperations:
                 raise ValueError("素材必须有唯一 id 和主题参考")
             project.assets = [normalize_generated_asset(Asset(**a.model_dump()), project.brief)
                               for a in result.assets]
+            valid_numbers = {e.script.number for e in project.episodes}
+            for asset in project.assets:
+                if not set(asset.episode_numbers) <= valid_numbers:
+                    asset.episode_numbers = []  # Invalid provenance must not silently remove an asset.
             await run_io(self.save, project)
             return
         if stage in {Stage.REFERENCES, Stage.VARIANTS}:
@@ -642,9 +670,10 @@ class StageOperations:
                 while len(episode.shots) < count:
                     start = len(episode.shots) + 1
                     storyboard_request.get().update(start=start, end=None)
-                    characters = [a for a in project.assets if a.kind == "character"]
+                    assets = planning_assets(project, episode)
+                    characters = [a for a in assets if a.kind == "character"]
                     mock_assets = characters[:constraints["max_characters_per_shot"]] + [
-                        a for a in project.assets if a.kind != "character"]
+                        a for a in assets if a.kind != "character"]
                     def mock_factory(batch_size, episode=episode, mock_assets=mock_assets, start=start):
                         return {"shots": [Shot(order=i, duration=project.brief.shot_seconds,
                             beat=localized("开篇钩子", "Opening hook") if i == 1 else localized("推进与尾钩", "Development and closing hook"),
@@ -683,7 +712,7 @@ class StageOperations:
                         project, job, f"第 {number} 集分镜 {start}–{start + batch_size - 1}",
                         prompt, result, {"script": episode.script.model_dump(),
                                         "strategy": notes,
-                                        "assets": [asset_prompt_context(a, variants=True) for a in project.assets],
+                                        "assets": [asset_prompt_context(a, variants=True) for a in assets],
                                         "history": [s.model_dump(include={"order", "visual", "camera", "beat", "start_state", "end_state", "continuity"})
                                                     for s in episode.shots[-12:]]},
                         on_draft=publish_draft)
@@ -750,7 +779,12 @@ class StageOperations:
                 else:
                     await self.prepare_storyboard_quality(project, episode, job)
             elif stage in {Stage.VIDEO, Stage.VOICE}:
-                for shot in episode.shots:
+                pilot, challenge = (first_take(project, episode.shots)
+                    if stage == Stage.VIDEO and job.get("_automatic") and not project.video_remake
+                    and not job.get("payload", {}).get("shot_ids") and not deferred_preflight_error
+                    else (None, ""))
+                ordered = [pilot, *(s for s in episode.shots if s.id != pilot.id)] if pilot else episode.shots
+                for shot in ordered:
                     if stage == Stage.VIDEO and job.get("payload", {}).get("shot_ids") \
                             and shot.id not in job["payload"]["shot_ids"]:
                         continue
@@ -792,8 +826,33 @@ class StageOperations:
                             continue
                         if video_operation in {None, "generate"} and shot.remote.get("poll_issue"):
                             continue
+                        if (pilot and shot.id != pilot.id and not shot.remote and not shot.clip
+                                and pilot.remote.get("status") == "submitted" and not pilot.clip
+                                and not pilot.remote.get("poll_issue") and take_challenge(project, shot) == challenge):
+                            # A submitted pilot is polled through the existing job. Other shot types
+                            # and all previously submitted tasks can still run in this pass.
+                            pending = True
+                            continue
                         try:
                             await self.video(project, shot)
+                            if shot is pilot and shot.clip.get("file") and "first_take_review" not in shot.clip:
+                                target = motion_target(project, shot) if challenge == "motion" else None
+                                samples = [{"id": f"take_{i}", "time": round(shot.duration * f, 3)}
+                                           for i, f in enumerate((.05, .25, .5, .75, .95))]
+                                if target:
+                                    samples.insert(0, {"id": "target", "role": "master", "time": None})
+                                review = await self.review_visual_media(project, shot.clip, samples, {
+                                    "kind": "first_take", "beat": shot.beat, "visual": shot.visual, "camera": shot.camera,
+                                    "start_state": shot.start_state, "end_state": shot.end_state,
+                                    "cast": [self.asset(project, member).name for a in project.assets
+                                             if a.id in shot.asset_ids for member in a.cast],
+                                    "focus": ("根据时间顺序说明中间动作、结构变化和终态兑现；无法判断则标为 uncertain。"
+                                              if challenge == "motion" else "核对同框人数、身份与共同动作。")},
+                                    comparison=target.reference if target else None)
+                                shot.clip["first_take_review"] = review
+                                await run_io(self.save, project)
+                                await run_io(self.checkpoint, job, f"第 {number} 集镜头 {shot.order} 试拍："
+                                             + review.get("reason", "已保存画面依据"))
                         except Pending:
                             pending = True
                         except Exception as error:
@@ -870,6 +929,12 @@ class StageOperations:
                         episode.output.update(quality_status="review" if issues else "ready", quality_issues=issues)
                         await run_io(self.save, project)
                         issues.extend(await self.review_output_media(project, episode, result))
+                        for s in episode.shots:
+                            for check in s.clip.get("first_take_review", {}).get("checks", []):
+                                if check["status"] == "issue":
+                                    issues.append({"kind": "visual", "blocking": False, "shot_id": s.id,
+                                                   "order": s.order, "message": check["evidence"]})
+                                    break
                         ambience = result.get("ambient_repair", {})
                         if ambience.get("status") == "review":
                             ranges = "、".join(f"{gap['start']:.1f}–{gap['end']:.1f} 秒"

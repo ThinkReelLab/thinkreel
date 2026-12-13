@@ -39,6 +39,29 @@ def wants_continuous_motion(direction):
     return bool(continuous and subject_change)
 
 
+def take_challenge(project, shot):
+    """Identify shots worth piloting from their own action/bindings, not the project genre."""
+    bound = [a for a in project.assets if a.id in shot.asset_ids]
+    action = f"{shot.beat} {shot.visual}"
+    if wants_continuous_motion(action) and re.search(
+        r"进化|形变|变形|变身|演变|生长|重组|转化|蜕变|老化|transform|morph|evol|growth|metamorph", action, re.I
+    ):
+        return "motion"
+    if any(a.cast for a in bound):
+        return "cast"
+    return ""
+
+
+def first_take(project, shots):
+    # Never move a continuation ahead of its predecessor. Ordinary dialogue and
+    # already running individual-shot operations keep their original execution path.
+    choices = [(s, take_challenge(project, s)) for s in shots if s.continuity == "cut"
+               and s.preflight.get("status") != "blocked" and not s.remote.get("poll_issue")
+               and s.remote.get("status") not in {"failed", "submitting"}]
+    return next(((s, kind) for priority in ("motion", "cast") for s, kind in choices if kind == priority),
+                (None, ""))
+
+
 MOTION_DIRECTION = (
     "在同一主体、同一空间轴内用真实画内动作呈现变化。按镜长分配两到三个可看清的因果节拍："
     "触发与承接、结构在原位置连续改变、用变化后的结构完成一个可见动作。"

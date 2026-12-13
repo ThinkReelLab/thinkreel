@@ -604,6 +604,11 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
       </div>}
       <div className="episode-cards">
       {episodes.map(episode => <article className="card episode-card" key={episode.script.number}>
+        {!active && snapshot.episode_next?.[episode.script.number]?.[0] &&
+          snapshot.episode_next[episode.script.number][0] !== snapshot.next?.[0] &&
+          !snapshot.text_recoveries?.some(r => r.episode_number === episode.script.number) &&
+          <button disabled={busy} onClick={() => action("continue", "", true, "", [episode.script.number])}>
+            {t("只继续第 {0} 集", [episode.script.number])}</button>}
         <h3>{t("第")}{episode.script.number}{t("集 ·")}{episode.script.title}</h3>
         {project.brief.voiceover && episode.shots.some(s => s.narration?.trim()) && updateVoice &&
           <button disabled={busy || active} onClick={() => setVoiceEditor({ episode })}>{t("调整镜头声音")}</button>}

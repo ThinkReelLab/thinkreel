@@ -152,6 +152,8 @@ class ChatRuntime:
                                       for e in project.episodes if e.shots and not e.storyboard_approved}
                                      if project else {},
                 "jobs": self.service.storyboard_job_history(project, self.service.jobs(project.id)) if project else [],
+                "episode_next": {str(e.script.number): self.service.next_action(project, [e.script.number])
+                                 for e in project.episodes} if project and len(project.episodes) > 1 else {},
                 "next": self.service.next_action(project) if project else None})
 
     async def switch_project(self, session_id, project_id):

@@ -7,6 +7,7 @@ import hashlib
 
 from app.domain import ShotPlan
 from app.domain.asset_visuals import asset_prompt_context
+from app.domain.production_scope import planning_assets, shot_assets
 from app.prompt import production as prompts
 from app.server.service.async_io import run_io
 from app.model.providers.partial import storyboard_prefix
@@ -143,8 +144,16 @@ class StoryboardPlanOperations:
         allowed = {"visual", "camera", "beat", "sound", "start_state", "end_state",
                    "continuity", "asset_ids", "asset_variants"}
         feedback = ""
+        # A repair of a complete storyboard may intentionally bind a different approved
+        # asset. Only constrain new drafting, whose catalog is scoped in its prompt.
+        assets = (planning_assets(project, episode)
+                  if len(episode.shots) < project.brief.episode_seconds // project.brief.shot_seconds
+                  else project.assets)
+        available = {a.id for a in assets}
         for round_number in range(3):
             try:
+                if any(shot_assets(s) - available for s in result.shots):
+                    raise ValueError("分镜引用了本集范围以外的素材或说话人，请使用本集可用素材")
                 if [(s.id, s.order, s.duration) for s in result.shots] != [
                         (s.id, s.order, s.duration) for s in original.shots]:
                     raise ValueError("分镜结构修复不能改变镜头标识、顺序或时长")
@@ -165,6 +174,6 @@ class StoryboardPlanOperations:
                 previous=previous.model_dump_json() if previous else "无上一镜",
                 assets=json.dumps([asset_prompt_context(
                     a, fields=("id", "kind", "name", "description", "invariants", "form", "variants"))
-                    for a in project.assets if a.approved], ensure_ascii=False))
+                    for a in assets if a.approved], ensure_ascii=False))
             result = await self.shot_plan_text(project, prompt, original.model_dump())
         return result

@@ -21,22 +21,33 @@ export function parseSrt(text) {
 }
 
 export function validateEdit(settings, seconds) {
-  if (settings.cues.length > 2000) return "字幕数量不能超过 2000 条";
+  const cues = settings.subtitles === "none" ? [] : settings.cues;
+  if (cues.length > 2000) return { message: "字幕数量不能超过 2000 条" };
   let end = 0;
-  for (const cue of settings.subtitles === "none" ? [] : settings.cues) {
-    if (!Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < end ||
-        cue.end <= cue.start || cue.end > seconds || !cue.text.trim() || cue.text.length > 2000)
-      return "请检查字幕：正文不能为空，时间须按顺序且不重叠、不超出本集时长";
-    if (settings.bilingual && !/[\u3400-\u9fff]/.test(cue.text.split("\n")[0]) ||
-        settings.bilingual && !/[A-Za-z]/.test(cue.text.split("\n").slice(1).join("\n")))
-      return "双语字幕请第一行填写中文，第二行填写英文";
+  for (const [index, cue] of cues.entries()) {
+    const issue = (field, message, ...args) => ({ field, message, index, values: [index + 1, ...args] });
+    if (!Number.isFinite(cue.start) || cue.start < 0)
+      return issue("start", "第 {0} 条字幕：请输入不小于 0 的开始秒数。");
+    if (!Number.isFinite(cue.end) || cue.end <= cue.start)
+      return issue("end", "第 {0} 条字幕：结束秒数必须大于开始秒数。");
+    if (cue.end > seconds)
+      return issue("end", "第 {0} 条字幕：结束秒数不能超过本集时长（{1} 秒）。", seconds);
+    if (cue.start < end)
+      return issue("start", "第 {0} 条字幕：开始秒数不能早于上一条字幕的结束秒数（{1} 秒）。", end);
+    if (!cue.text.trim())
+      return issue("text", "第 {0} 条字幕：请填写正文，或删除这条字幕。");
+    if (cue.text.length > 2000)
+      return issue("text", "第 {0} 条字幕：正文不能超过 2000 个字符。");
+    const [firstLine, ...otherLines] = cue.text.split("\n");
+    if (settings.bilingual && (!/[\u3400-\u9fff]/.test(firstLine) || !/[A-Za-z]/.test(otherLines.join("\n"))))
+      return issue("text", "第 {0} 条字幕：双语字幕请第一行填写中文，第二行填写英文。");
     end = cue.end;
   }
   for (const track of settings.tracks) {
     if (![track.start, track.end, track.offset, track.volume, track.fade].every(Number.isFinite) ||
         track.start < 0 || track.end <= track.start || track.end > seconds || track.offset < 0 ||
         track.volume < 0 || track.volume > 2 || track.fade < 0 || track.fade > 10)
-      return "请检查音轨的音量、播放时段、素材开始位置和淡入淡出时间";
+      return { message: "请检查音轨的音量、播放时段、素材开始位置和淡入淡出时间" };
   }
-  return "";
+  return null;
 }

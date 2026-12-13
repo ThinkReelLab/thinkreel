@@ -41,6 +41,7 @@ from copy import deepcopy
 
 from app.domain import Brief, Episode, Project, ScriptCandidate, Stage, EpisodeNarrationUpdate, uid
 from app.domain.asset_visuals import appearance_revision, variant_master_source, variants_complete
+from app.domain.production_scope import scoped_assets, shot_assets
 from app.media.processor import MediaProcessor
 from app.storage.local_store import Conflict
 from app.server.service.media_service import MediaRegistry
@@ -325,9 +326,20 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
             raise Conflict("项目已进入视频制作；修改剧本或素材请复制为新项目，以保存已生成作品")
 
     @staticmethod
-    def reference_editable(project):
+    def reference_editable(project, asset_ids=None):
         # Storyboard review can produce narration before any video is submitted.
-        if any(s.remote or s.clip for e in project.episodes for s in e.shots):
+        produced = [e for e in project.episodes if any(s.remote or s.clip for s in e.shots)]
+        if produced and asset_ids:
+            # Only explicitly disjoint assets can be changed after another episode was filmed.
+            related = [a for a in project.assets if a.id in asset_ids]
+            forms = {a.form.identity for a in related if a.form}
+            linked = {a.id for a in project.assets if set(a.cast).intersection(asset_ids)
+                      or a.form and a.form.identity in forms}
+            if all(a.episode_numbers and e.script.number not in a.episode_numbers
+                   for a in related for e in produced) and not any(
+                       shot_assets(s).intersection(set(asset_ids) | linked) for e in produced for s in e.shots):
+                return
+        if produced:
             raise Conflict("项目已进入视频制作；修改素材请复制为新项目，以保存已生成作品")
 
     def select_script(self, id, candidate_id):
@@ -404,7 +416,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
     def decide_asset(self, id, asset_id, decision):
         project = self.project(id)
         self.editable(project)
-        self.reference_editable(project)
+        self.reference_editable(project, [asset_id] if decision.approved else None)
         asset = self.asset(project, asset_id)
         self.apply_asset_decision(project, asset, decision)
         self.save(project)
@@ -417,7 +429,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
             raise ValueError("请提供 1–100 个不重复的素材 ID")
         project = self.project(id)
         self.editable(project)
-        self.reference_editable(project)
+        self.reference_editable(project, asset_ids)
         assets = [self.asset(project, asset_id) for asset_id in asset_ids]
         if any(asset.reference.get("status") != "ready" for asset in assets):
             raise ValueError("请先生成或导入可用的关键参考素材")
@@ -776,7 +788,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
                 if index < 0 or index >= len(asset.variants) or asset.variants[index].get("status") != "ready":
                     raise ValueError("镜头选择的素材变体不存在或未生成")
 
-    def validate_stage(self, project, stage, numbers):
+    def validate_stage(self, project, stage, numbers, *, image_ids=None):
         if stage in {Stage.AUTO, Stage.OPTIMIZE}:
             if numbers:
                 for number in numbers:
@@ -794,16 +806,18 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         if not project.assets:
             raise ValueError("请先挖掘角色、场景与隐喻素材")
         if stage == Stage.REFERENCES:
-            self.reference_editable(project)
+            self.reference_editable(project, image_ids)
             return
-        if not all(a.approved for a in project.assets):
+        assets = ([a for a in project.assets if not image_ids or a.id in image_ids]
+                  if stage == Stage.VARIANTS else scoped_assets(project, numbers))
+        if not all(a.approved for a in assets):
             raise ValueError("所有关键素材必须逐项确认后才能继续")
-        for asset in project.assets:
+        for asset in assets:
             self.require_cast_reference(project, asset)
         if stage == Stage.VARIANTS:
-            self.reference_editable(project)
+            self.reference_editable(project, image_ids)
             return
-        if not all(variants_complete(a, project.brief.variants_per_asset) for a in project.assets):
+        if stage == Stage.STORYBOARD and self.pending_variant_assets(project, numbers):
             raise ValueError("请先生成全量变体素材")
         for number in numbers:
             episode = self.episode(project, number)
@@ -849,7 +863,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
             targets = {a.id for a in cast_refresh_targets(project)}
             if not project.selected_script or not project.assets or any(
                     a.id not in targets and (not a.approved or a.reference.get("status") != "ready")
-                    for a in project.assets):
+                    for a in scoped_assets(project, numbers)):
                 raise ValueError("请先确认全部参考素材，再生成分镜")
             next_stage, reason = self.next_action(project, numbers)
             if next_stage not in {Stage.VARIANTS, Stage.STORYBOARD} and reason != CAST_REFRESH_REASON:
@@ -891,7 +905,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
                     allow_stalled_shots=request.stage in {Stage.AUTO, Stage.VIDEO, Stage.OPTIMIZE})
         if request.stage in {Stage.AUTO, Stage.STORYBOARD}:
             self.require_storyboard_text_recovery(project, numbers)
-        self.validate_stage(project, request.stage, numbers)
+        self.validate_stage(project, request.stage, numbers, image_ids=request.asset_ids)
         for asset_id in request.asset_ids or []:
             self.asset(project, asset_id)
         if request.storyboard_operation:
@@ -1080,7 +1094,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         if payload.get("variant_index") is not None:
             self.check_variant_rebuild(project, payload["asset_ids"][0], payload["variant_index"], job["id"])
         elif job["stage"] != Stage.POSTPROCESS:
-            self.validate_stage(project, Stage(job["stage"]), job["episode_numbers"])
+            self.validate_stage(project, Stage(job["stage"]), job["episode_numbers"], image_ids=payload.get("asset_ids"))
             if job["stage"] in {Stage.AUTO, Stage.STORYBOARD} and not payload.get("storyboard_recovery"):
                 self.require_storyboard_text_recovery(project, job["episode_numbers"] or
                                                       [e.script.number for e in project.episodes])
@@ -1378,6 +1392,30 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         return (not episode.output or episode.output.get("reexport_required")) and all(s.clip for s in episode.shots) \
             and issue.get("fingerprint") != self.export_fingerprint(project, episode)
 
+    @staticmethod
+    def pending_variant_assets(project, numbers):
+        if not project.episodes:
+            return [a for a in project.assets if not variants_complete(a, project.brief.variants_per_asset)]
+        count = project.brief.episode_seconds // project.brief.shot_seconds
+        incomplete = [e.script.number for e in project.episodes if (not numbers or e.script.number in numbers)
+                      and len(e.shots) != count]
+        # For an explicitly scoped episode the director can use approved masters
+        # and any available angles. Full-library generation remains an explicit stage.
+        subset = numbers and set(numbers) < {e.script.number for e in project.episodes}
+        required = {a.id for a in scoped_assets(project, incomplete)} if incomplete and not subset else set()
+        by_id = {a.id: a for a in project.assets}
+        for episode in project.episodes:
+            if numbers and episode.script.number not in numbers:
+                continue
+            for shot in episode.shots:
+                for aid, index in shot.asset_variants.items():
+                    if aid in by_id and 0 <= index < project.brief.variants_per_asset:
+                        variants = by_id[aid].variants
+                        if index >= len(variants) or variants[index].get("status") != "ready":
+                            required.add(aid)
+        return [a for a in project.assets if a.id in required
+                and not variants_complete(a, project.brief.variants_per_asset)]
+
     def next_action(self, project, numbers=None):
         if not project.selected_script:
             if project.script_options:
@@ -1387,24 +1425,28 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
             return (None, "请先选择剧本方案") if complete else (Stage.SCRIPT, "整理长文并编写剧本")
         if not project.assets:
             return Stage.DISCOVER, "挖掘角色、场景与主题素材"
-        cast_work = cast_refresh_targets(project)
+        assets = scoped_assets(project, numbers)
+        ids = {a.id for a in assets}
+        cast_work = [a for a in cast_refresh_targets(project) if a.id in ids]
         if cast_work:
-            if any(s.remote or s.clip for e in project.episodes for s in e.shots):
-                return None, "项目已进入视频制作；修改素材请复制为新项目，以保存已生成作品"
+            try:
+                self.reference_editable(project, [a.id for a in cast_work])
+            except Conflict as error:
+                return None, str(error)
             return Stage.REFERENCES, CAST_REFRESH_REASON
-        missing = [a for a in project.assets if a.reference.get("status") != "ready"]
+        missing = [a for a in assets if a.reference.get("status") != "ready"]
         if any(not cast_refresh_block(a) for a in missing):
             return Stage.REFERENCES, "生成待完成的关键参考素材"
         if missing:
             return None, cast_refresh_block(missing[0])
         if any(not a.approved and a.reference.get("visual_review_required")
-               and not a.reference.get("visual_review") for a in project.assets):
+               and not a.reference.get("visual_review") for a in assets):
             return Stage.REFERENCES, "继续检查已保存的参考素材"
-        if not all(a.approved for a in project.assets):
+        if not all(a.approved for a in assets):
             return None, "请逐项审阅并确认关键参考素材"
-        if any(cast_reference_state(project, a) != "current" for a in project.assets if a.cast):
+        if any(cast_reference_state(project, a) != "current" for a in assets if a.cast):
             return None, CAST_REVIEW_REQUIRED
-        if any(not variants_complete(a, project.brief.variants_per_asset) for a in project.assets):
+        if self.pending_variant_assets(project, numbers):
             return Stage.VARIANTS, "生成全量变体"
         episodes = [self.episode(project, n) for n in numbers] if numbers else project.episodes
         count = project.brief.episode_seconds // project.brief.shot_seconds

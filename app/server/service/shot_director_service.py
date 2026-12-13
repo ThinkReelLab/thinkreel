@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import Field
 
 from app.domain import Schema
+from app.prompt.production import TAKE_DIRECTION
 from app.server.service.continuous_motion import MOTION_DIRECTION, wants_continuous_motion
 from app.server.service.montage_service import MontageStage, explicit_montage_count, validate_montage
 from app.server.service.speech_beat_service import shot_remake_direction
@@ -70,7 +71,7 @@ async def direct_shot(service, project, episode, shot, allowed, video_constraint
         "locked 构图稳定以便比较，push 渐近强调细节，pull 渐远揭示环境，drift 横移，alternate 交替推拉加重跃迁。"
         "无论选择哪条路线，beat/visual/camera 都输出完整可独立执行的动态视频方案，"
         "以便蒙太奇条件不满足时继续生成；不要求修改对白文本。reason 用一句普通话解释所选拍法如何服务观众理解。\n"
-        + json.dumps(context, ensure_ascii=False)
+        + json.dumps(context, ensure_ascii=False) + TAKE_DIRECTION
     )
     # Offline mode exercises both routes without claiming a creative model result.
     if shot.id in remake.get("continuous_shots", ()) or wants_continuous_motion(direction):

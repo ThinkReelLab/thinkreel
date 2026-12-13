@@ -131,6 +131,8 @@ class AssetSpec(Schema):
     invariants: str = Field(min_length=1)
     form: AssetForm | None = None
     cast: list[str] = Field(default_factory=list, max_length=12)
+    # Empty means shared or unknown (including projects created before episode scoping).
+    episode_numbers: list[int] = Field(default_factory=list, max_length=100)
 
 
 class Discovery(Schema):

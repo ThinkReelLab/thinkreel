@@ -4,6 +4,7 @@
  */
 
 export default {
+  "只继续第 {0} 集": "Continue episode {0} only",
   "开启后按分镜生成环境声与动作音效，保留原有配音方案；背景音乐仍需添加后期音轨。": "Generate ambience and action sounds from the storyboard while retaining the voiceover plan. Background music still needs an editing track.",
   "所选模型不能生成环境声音，可更换视频模型或添加后期音轨。": "This model cannot generate environment audio. Select another video model or add an editing track.",
   "环境声音": "Environment audio",
@@ -76,6 +77,13 @@ export default {
   "字幕时间格式应为 00:00:01,000": "Use timestamps in the format 00:00:01,000",
   "SRT 字幕格式不完整，请检查时间轴和正文": "Incomplete SRT format. Check timestamps and caption text.",
   "请检查字幕：正文不能为空，时间须按顺序且不重叠、不超出本集时长": "Check captions: text is required, and times must be ordered, nonoverlapping and within the episode.",
+  "第 {0} 条字幕：请输入不小于 0 的开始秒数。": "Caption {0}: enter a start time of 0 seconds or later.",
+  "第 {0} 条字幕：结束秒数必须大于开始秒数。": "Caption {0}: the end time must be later than the start time.",
+  "第 {0} 条字幕：结束秒数不能超过本集时长（{1} 秒）。": "Caption {0}: the end time cannot exceed the episode length ({1} seconds).",
+  "第 {0} 条字幕：开始秒数不能早于上一条字幕的结束秒数（{1} 秒）。": "Caption {0}: start at or after the previous caption ends ({1} seconds).",
+  "第 {0} 条字幕：请填写正文，或删除这条字幕。": "Caption {0}: enter text or delete this caption.",
+  "第 {0} 条字幕：正文不能超过 2000 个字符。": "Caption {0}: the text cannot exceed 2,000 characters.",
+  "第 {0} 条字幕：双语字幕请第一行填写中文，第二行填写英文。": "Caption {0}: enter Chinese on the first line and English on the second.",
   "双语字幕请第一行填写中文，第二行填写英文": "Put Chinese on the first line and English on the second.",
   "请检查音轨的音量、播放时段、素材开始位置和淡入淡出时间": "Check track volume, playback window, source offset and fades.",
   "音轨或字幕超出本集时长，请调整开始和结束时间；原成片已保留。": "Audio or captions exceed the episode length. Adjust start and end times; the original video is retained.",

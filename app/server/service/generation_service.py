@@ -144,10 +144,10 @@ class GenerationOperations:
             # Replay only the exact pre-directing request already authorized.
             key = storyboard["recovery"]["input_key"]
             if saved := project.text_cache.get(key):
-                earlier = prompts.without_visual_design(prompt)
-                if (earlier != prompt and hashlib.sha256((earlier + schema.__name__).encode()).hexdigest()
-                        == saved.get("input_key", key)):
-                    prompt = earlier
+                for earlier in prompts.legacy_prompt_variants(prompt, schema):
+                    if hashlib.sha256((earlier + schema.__name__).encode()).hexdigest() == saved.get("input_key", key):
+                        prompt = earlier
+                        break
         media_scope = None
         if images:
             brief = project.brief.model_copy(deep=True)

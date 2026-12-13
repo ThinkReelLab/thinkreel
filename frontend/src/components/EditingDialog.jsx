@@ -21,6 +21,7 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
     bilingual: project.brief.delivery.subtitles === "bilingual", cues: episode.output?.subtitle_cues || [],
   });
   const [error, setError] = useState("");
+  const [invalidCue, setInvalidCue] = useState(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -115,7 +116,7 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
       setError(job.error?.message || (typeof job.error === "string" ? job.error : "") ||
         t("合成未完成，原成片已保留，请查看任务详情"));
   }, [job?.id, job?.status]);
-  const change = patch => { setSettings(value => ({ ...value, ...patch })); setError(""); };
+  const change = patch => { setSettings(value => ({ ...value, ...patch })); setError(""); setInvalidCue(null); };
   const trackChange = (index, patch) => change({ tracks: settings.tracks.map((v, i) => i === index ? { ...v, ...patch } : v) });
   const cueChange = (index, patch) => change({ cues: settings.cues.map((v, i) => i === index ? { ...v, ...patch } : v) });
   async function upload(event) {
@@ -142,7 +143,7 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
   async function generate() {
     if (locked || saving.current) return;
     if (!generation.requirements.trim()) { setError(t("请填写生成要求")); return; }
-    saving.current = true; setSubmitting(true); setError("");
+    saving.current = true; setSubmitting(true); setError(""); setInvalidCue(null);
     const body = { ...generation, bilingual: settings.bilingual,
       speech_model: generation.target === "subtitles" ? null : generation.speech_model,
       voice_id: generation.target === "subtitles" ? null : generation.voice_id || null };
@@ -158,9 +159,19 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
   async function save(event) {
     event.preventDefault();
     if (locked || saving.current) return;
+    setInvalidCue(null);
     if (musicOnly && !settings.tracks.length) { setError(t("请先上传背景音乐")); return; }
-    const message = validateEdit(settings, seconds);
-    if (message) { setError(t(message)); return; }
+    const issue = validateEdit(settings, seconds);
+    if (issue) {
+      setError(t(issue.message, issue.values));
+      if (issue.field) {
+        setInvalidCue(issue);
+        const input = dialog.current.querySelector(`[data-cue-field="${issue.index}-${issue.field}"]`);
+        input?.focus({ preventScroll: true });
+        input?.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      return;
+    }
     saving.current = true;
     setSubmitting(true); setError("");
     const body = { ...settings, cues: settings.subtitles === "none" ? [] : settings.cues };
@@ -179,9 +190,14 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
   useEffect(() => {
     if (job && !["queued", "running"].includes(job.status)) retry.current = null;
   }, [job?.status]);
+  const cueField = (index, field) => ({
+    "data-cue-field": `${index}-${field}`,
+    ...(invalidCue?.index === index && invalidCue.field === field
+      ? { "aria-invalid": true, "aria-describedby": "editing-error" } : {}),
+  });
   return <dialog ref={dialog} className="revision-dialog editing-dialog" aria-labelledby="editing-title"
     onCancel={event => { if (submitting || uploading) event.preventDefault(); else onClose(); }}>
-    <form onSubmit={save}>
+    <form noValidate onSubmit={save}>
       <div className="revision-header">
         <div><span className="revision-eyebrow">{t("第 {0} 集", [episode.script.number])} · {seconds}s</span>
           <h2 id="editing-title">{t("编辑声音与字幕")}</h2>
@@ -293,12 +309,12 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
               <p className="muted">{t("时间为本集起点的秒数。字幕不参与配音；双语正文第一行中文，第二行英文。")}</p>
               {settings.cues.map((cue, index) => <div className="editing-cue" key={index}>
                 <div className="editing-grid">
-                  <label>{t("开始秒数")}<input type="number" min="0" max={seconds} step="0.01" value={Number.isFinite(cue.start) ? cue.start : ""}
+                  <label>{t("开始秒数")}<input {...cueField(index, "start")} type="number" min="0" max={seconds} step="any" value={Number.isFinite(cue.start) ? cue.start : ""}
                     onChange={e => cueChange(index, { start: e.target.value === "" ? NaN : Number(e.target.value) })} /></label>
-                  <label>{t("结束秒数")}<input type="number" min="0" max={seconds} step="0.01" value={Number.isFinite(cue.end) ? cue.end : ""}
+                  <label>{t("结束秒数")}<input {...cueField(index, "end")} type="number" min="0" max={seconds} step="any" value={Number.isFinite(cue.end) ? cue.end : ""}
                     onChange={e => cueChange(index, { end: e.target.value === "" ? NaN : Number(e.target.value) })} /></label>
                 </div>
-                <label>{t("字幕 {0}", [index + 1])}<textarea aria-label={t("字幕 {0}", [index + 1])} rows="2" maxLength={2000} value={cue.text}
+                <label>{t("字幕 {0}", [index + 1])}<textarea {...cueField(index, "text")} aria-label={t("字幕 {0}", [index + 1])} rows="2" maxLength={2000} value={cue.text}
                   onChange={e => cueChange(index, { text: e.target.value })} /></label>
                 <button type="button" onClick={() => change({ cues: settings.cues.filter((_, i) => i !== index) })}>{t("删除这条字幕")}</button>
               </div>)}
@@ -312,7 +328,7 @@ export default function EditingDialog({ project, episode, models = [], jobs = []
         </div>
       </div>
       <div className="editing-status" aria-live="polite">
-        {error && <p className="revision-error" role="alert">{t(error)}</p>}
+        {error && <p id="editing-error" className="revision-error" role="alert">{t(error)}</p>}
         {loading && <p>{t("正在读取现有字幕…")}</p>}
         {running && <p className="working-status">{t(generating ? "正在生成声音与字幕草稿，可关闭面板，重新打开后继续查看。" :
           "正在合成新版本，可关闭面板，完成后会自动更新成片。")}</p>}
