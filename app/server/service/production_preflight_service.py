@@ -12,14 +12,13 @@ import base64
 import mimetypes
 
 from app.domain.asset_visuals import shot_asset_image
-from app.domain.production_scope import scoped_assets
 from app.domain.narration import AUDIO_TOLERANCE_SECONDS, estimate_narration, narration_cue, voice_window, needs_voice
 from app.domain.errors import Pending
 from app.model.providers.factory import create_provider as Provider
 from app.model.providers.video_error import video_rejection_kind
 from app.model.provenance import trusted_portrait_output, original_url_available
 from app.server.service.async_io import run_io
-from app.server.service.continuous_motion import motion_target
+from app.server.service.continuous_motion import TAKE_ADJUSTMENTS, motion_target
 from app.utils.time import now
 from app.server.service.speech_beat_service import ensure_speech_beats, canonical_video_prompt
 from app.server.service.storyboard_capability_service import ReferenceCapabilityError
@@ -36,12 +35,18 @@ class ProductionPreflightOperations:
         # Approval authorizes submission but does not change the checked content.
         # Stage validation enforces approval separately; confirming a prepared
         # storyboard must not invalidate its technical check and buy another review.
-        content = {"version": 3, "brief": project.brief.model_dump(), "mode": self.settings.mode,
+        # Keep episode-wide story context, but only a cut's own delivery inputs
+        # and the adjacent visual boundaries can affect its local technical check.
+        neighbors = [{"order": s.order, "visual": s.visual, "start_state": s.start_state,
+                      "end_state": s.end_state, "continuity": s.continuity, "asset_ids": s.asset_ids}
+                     for s in episode.shots if abs(s.order - shot.order) == 1]
+        assets = set(shot.asset_ids) | {l.speaker for l in shot.speech_plan or ()}
+        assets.update(member for a in project.assets if a.id in assets for member in a.cast)
+        content = {"version": 4, "brief": project.brief.model_dump(), "mode": self.settings.mode,
                    "script": episode.script.model_dump(),
-                   "shots": [s.model_dump(include=fields | ({"subtitle_cues"} if s.subtitle_cues else set()))
-                             for s in episode.shots],
-                   "assets": [a.model_dump(exclude={"episode_numbers"}) for a in scoped_assets(
-                       project, [episode.script.number])],
+                   "story_beats": [(s.order, s.beat) for s in episode.shots], "neighbors": neighbors,
+                   "content": shot.model_dump(include=fields | {"subtitle_cues"}),
+                   "assets": [a.model_dump(exclude={"episode_numbers"}) for a in project.assets if a.id in assets],
                    "model": spec.model_dump(), "speech": speech.model_dump() if speech else None,
                    "shot": shot.id, "voice": shot.voice, "reference_overrides": shot.reference_overrides}
         def canonical(value):
@@ -55,7 +60,7 @@ class ProductionPreflightOperations:
         return hashlib.sha256(json.dumps(canonical(content), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     async def build_shot_video(self, project, shot, prompt=None, model_id=None, validate_references=True,
-                               continuity_frame=False, submission=False, reference_inputs=None):
+                               continuity_frame=False, submission=False, reference_inputs=None, take_hint=None):
         """所有调用阶段采用同一参考顺序，并补充供应商角色标识。
 
         Use the same reference order at every call stage and add provider character identifiers.
@@ -101,6 +106,12 @@ class ProductionPreflightOperations:
             mapping = "；".join(f"{provider.reference_label(i)}对应{self.asset(project, aid).name}"
                                for i, aid in enumerate(ids, 1))
             prompt = "参考素材对应关系：" + mapping + "。\n" + prompt
+        if submission and take_hint and (instruction := TAKE_ADJUSTMENTS.get(take_hint.get("adjustment"))):
+            candidate = f"{instruction}\n{prompt}"
+            if len(candidate) <= spec.max_prompt_chars:
+                prompt = candidate
+            else:
+                take_hint.clear()  # Do not record an adjustment the provider did not receive.
         request = provider.build_video(prompt, urls, project.brief, shot.duration)
         if reference_inputs is not None:
             records = self.video_reference_records(project, shot, model_id)
@@ -333,9 +344,10 @@ class ProductionPreflightOperations:
                 _, spec = self.choose_shot_video_model(project, shot)
                 self.validate_speech_plan(project, shot, spec)
             await self.prepare_narrations(project, episode, targets, job)
-            reusable = all(s.preflight.get("status") == "passed" and
-                           s.preflight.get("fingerprint") == self.preflight_fingerprint(project, episode, s)
-                           for s in targets)
+            reusable = {s.id for s in targets if s.preflight.get("status") == "passed" and
+                        (not job.get("_quality_structural_repair") or
+                         s.preflight.get("structural_review_version") == self.QUALITY_STRUCTURAL_REVIEW_VERSION)
+                        and s.preflight.get("fingerprint") == self.preflight_fingerprint(project, episode, s)}
             previous_fingerprints = {s.id: s.preflight.get("fingerprint") for s in targets}
             episode.preflight = {"status": "checking", "shot_ids": [s.id for s in targets], "at": now()}
             await run_io(self.save, project)
@@ -381,7 +393,7 @@ class ProductionPreflightOperations:
                     if job.get("_quality_structural_repair"):
                         canonical = canonical_video_prompt(project, shot)
                         if shot.video_prompt.split("\n人物固定设定：")[0] != canonical:
-                            reusable = False
+                            reusable.discard(shot.id)
                         shot.video_prompt = canonical
                         self.compile_speech_prompt(project, shot, spec, canonical)
                     if any(self.asset(project, aid).kind == "character" for aid in shot.asset_ids):
@@ -411,13 +423,12 @@ class ProductionPreflightOperations:
             # Do not spend extra text-review fees when hard constraints already fail.
             ready = [s for s in targets if not s.preflight["issues"]]
             if ready:
-                reusable = reusable and all(
-                    previous_fingerprints[s.id] == self.preflight_fingerprint(project, episode, s)
-                    for s in ready)
                 # An exact authored candidate keeps its chosen editing rhythm.
                 # Model limits, references, audio and continuity still run above.
-                reviewable = [shot for shot in ready if shot.id != authored_id]
-                issues = [] if reusable or not reviewable else await self.video_preflight(
+                reviewable = [s for s in ready if s.id != authored_id and
+                              (s.id not in reusable or previous_fingerprints[s.id] !=
+                               self.preflight_fingerprint(project, episode, s))]
+                issues = [] if not reviewable else await self.video_preflight(
                     project, episode, job, reviewable)
                 if issues:
                     for shot in ready:

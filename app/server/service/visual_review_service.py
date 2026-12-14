@@ -9,7 +9,7 @@ import json
 from app.domain.asset_visuals import (
     FACE_IDENTITY_REGIONS, VARIANT_IDENTITY_VERSION, requires_variant_identity, variant_master_source,
 )
-from app.domain.visual import CastReview, VisualReview
+from app.domain.visual import CastReview, TakeReview, VisualReview
 from app.domain.errors import TextSubmissionUnconfirmed
 from app.model.providers.text_output import TextOutputError
 from app.domain.frame import EditBox
@@ -111,7 +111,8 @@ class VisualReviewOperations:
             if reference_guidance:
                 prompt += "\n" + reference_guidance
             async def read_review(instruction, **options):
-                result = await self.text(project, instruction, VisualReview, {}, model_code=model_id, images=images,
+                schema = TakeReview if context.get("kind") == "first_take" else VisualReview
+                result = await self.text(project, instruction, schema, {}, model_code=model_id, images=images,
                                          **options)
                 if [check.sample_id for check in result.checks] != [s["id"] for s in samples]:
                     raise TextOutputError("视觉审阅未按顺序对应真实图片", result.model_dump_json(), {})

@@ -64,11 +64,12 @@ class VariantOperations:
         asset, original, draft = self.check_variant_rebuild(project, asset_id, index, job["id"])
         _, spec = self.settings.choose("image", project.brief)
         variant_brief = (payload.get("variant_brief") or "").strip()
+        variant_feedback = (payload.get("variant_feedback") or "").strip()
         if draft.get("job_id") != job["id"]:
             self.require_variant_master(asset, variant_brief)
             prompt, contract = variant_image_prompt(
                 asset, index, spec, fallback_frame=original.get("reference_contract", {}).get("frame"),
-                variant_brief=variant_brief)
+                variant_brief=variant_brief, variant_feedback=variant_feedback)
             label = variant_labels(asset.kind, project.brief.content_language == "en", form=bool(asset.form))[index]
             if variant_brief:
                 label = "Custom frame" if project.brief.content_language == "en" else "独立画面"
@@ -86,7 +87,7 @@ class VariantOperations:
                                                  identity_lock=contract.get("variant_identity_lock", False))
                           if contract.get("variant_master") else variant_image_prompt(
                               asset, index, spec, frame_data=contract.get("frame"),
-                              variant_brief=variant_brief)[0])
+                              variant_brief=variant_brief, variant_feedback=variant_feedback)[0])
         image = draft["image"]
         await run_io(self.checkpoint, job, f"{asset.name}：重做变体 {index + 1}，保留原图")
         references = None

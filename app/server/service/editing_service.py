@@ -6,6 +6,7 @@ from app.domain import Stage, uid
 import json
 import math
 import base64
+import re
 
 from app.domain import Cue
 from app.domain.editing import EpisodeEdit, EditGeneration, EditPlan
@@ -18,6 +19,28 @@ from app.utils.time import now
 
 
 class EditingOperations:
+    async def current_edit_settings(self, project, episode):
+        if episode.postproduction:
+            return dict(episode.postproduction)
+        cues = episode.output.get("subtitle_cues")
+        if cues is None and episode.output.get("subtitles"):
+            path = await self.media.path_async(episode.output["subtitles"])
+            text = await run_io(path.read_text, encoding="utf-8-sig")
+            cues = []
+            for block in re.split(r"\n\s*\n", text.strip()) if text.strip() else []:
+                match = re.fullmatch(r"\d+\n(\d+):(\d\d):(\d\d)[,.](\d{3}) --> "
+                                     r"(\d+):(\d\d):(\d\d)[,.](\d{3})\n(.+)", block, re.S)
+                if not match:
+                    raise ValueError("无法读取原字幕时间轴，已保留原成片；请提供有效字幕时间轴")
+                def seconds(parts):
+                    h, m, s, ms = map(int, parts)
+                    return h * 3600 + m * 60 + s + ms / 1000
+                cues.append({"start": seconds(match.groups()[:4]), "end": seconds(match.groups()[4:8]),
+                             "text": match[9]})
+        return {"bilingual": project.brief.delivery.subtitles == "bilingual",
+                "subtitles": "custom" if cues or project.brief.delivery.subtitles != "none" else "none",
+                "cues": cues or []}
+
     def edit_generation_spec(self, project, request):
         brief = project.brief.model_copy(deep=True)
         brief.model_overrides["text"] = request.text_model

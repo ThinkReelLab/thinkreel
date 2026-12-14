@@ -19,9 +19,9 @@ from app.domain.asset_visuals import (
 from app.domain import Asset, AssetSpec, Discovery, Episode, EpisodeScript, ScriptCandidate, PostProcess, ScriptResult, Shot, Stage, uid
 from app.domain.entities import ScriptOptions
 from app.domain.errors import Pending, TextSubmissionUnconfirmed
-from app.domain.production_scope import scoped_assets, planning_assets
+from app.domain.production_scope import scoped_assets, planning_assets, needed_variant_slots
 from app.model.providers.image_error import confirmed_image_rejection
-from app.server.service.continuous_motion import first_take, take_challenge, motion_target
+from app.server.service.continuous_motion import first_takes, take_adjustment, take_challenge, motion_target
 from app.model.call_logging import diagnostic_context
 from app.model.text_tasks import text_task
 from app.server.service.reference_prompt_service import (
@@ -116,6 +116,8 @@ class StageOperations:
                 while len(asset.variants) < project.brief.variants_per_asset:
                     asset.variants.append({})
                 for index, variant in enumerate(asset.variants):
+                    if "_variant_slots" in job and index not in job["_variant_slots"].get(asset.id, ()):
+                        continue
                     if variant_master_rejected(asset) and not variant_has_pending_request(variant):
                         continue
                     labels = variant_labels(asset.kind, project.brief.content_language == "en", form=bool(asset.form))
@@ -348,6 +350,16 @@ class StageOperations:
                 project = await run_io(self.project, job["project_id"])
                 selected = numbers or [e.script.number for e in project.episodes]
                 next_stage, reason = self.next_action(project, selected)
+                if not next_stage and len(selected) > 1 and project.selected_script:
+                    # A waiting decision belongs to that episode. Retain the job's
+                    # original selection for the next pass and dispatch only ready peers.
+                    choices = [(n, self.next_action(project, [n])) for n in selected]
+                    runnable = [(n, action) for n, action in choices if action[0] and
+                                (not storyboard_only or action[0] in {Stage.STORYBOARD, Stage.VARIANTS}
+                                 or action[1] == CAST_REFRESH_REASON)]
+                    if runnable:
+                        next_stage, reason = runnable[0][1]
+                        selected = [n for n, action in runnable if action == (next_stage, reason)]
                 cast_refresh = next_stage == Stage.REFERENCES and reason == CAST_REFRESH_REASON
                 if storyboard_only and not cast_refresh and next_stage not in {Stage.VARIANTS, Stage.STORYBOARD}:
                     return
@@ -377,6 +389,8 @@ class StageOperations:
                         assets = [a for a in assets if a.id in refresh]
                     elif next_stage == Stage.VARIANTS:
                         assets = self.pending_variant_assets(project, selected)
+                        if project.episodes:
+                            step["_variant_slots"] = needed_variant_slots(project, selected)
                     else:
                         assets = [a for a in assets if a.reference.get("status") != "ready" or
                                   not a.approved and a.reference.get("visual_review_required")
@@ -732,6 +746,10 @@ class StageOperations:
                     episode.shots.extend(result.shots)
                     episode.storyboard_draft = {}
                     await run_io(self.save, project)
+                slots = needed_variant_slots(project, [number])
+                if slots:
+                    await self.image_stage(project, {**job, "_variant_slots": slots,
+                        "payload": {**job["payload"], "asset_ids": list(slots)}}, Stage.VARIANTS)
                 self.validate_plan(project, episode.shots)
                 self.validate_storyboard_capabilities(project, episode.shots)
                 await self.prepare_storyboard_quality(project, episode, job)
@@ -779,11 +797,12 @@ class StageOperations:
                 else:
                     await self.prepare_storyboard_quality(project, episode, job)
             elif stage in {Stage.VIDEO, Stage.VOICE}:
-                pilot, challenge = (first_take(project, episode.shots)
+                pilots = (first_takes(project, episode.shots)
                     if stage == Stage.VIDEO and job.get("_automatic") and not project.video_remake
                     and not job.get("payload", {}).get("shot_ids") and not deferred_preflight_error
-                    else (None, ""))
-                ordered = [pilot, *(s for s in episode.shots if s.id != pilot.id)] if pilot else episode.shots
+                    else {})
+                pilot_ids = {s.id for s in pilots.values()}
+                ordered = [*pilots.values(), *(s for s in episode.shots if s.id not in pilot_ids)]
                 for shot in ordered:
                     if stage == Stage.VIDEO and job.get("payload", {}).get("shot_ids") \
                             and shot.id not in job["payload"]["shot_ids"]:
@@ -826,16 +845,36 @@ class StageOperations:
                             continue
                         if video_operation in {None, "generate"} and shot.remote.get("poll_issue"):
                             continue
+                        challenge = take_challenge(project, shot) if pilots else ""
+                        pilot = pilots.get(challenge)
+                        verify_take = False
                         if (pilot and shot.id != pilot.id and not shot.remote and not shot.clip
                                 and pilot.remote.get("status") == "submitted" and not pilot.clip
-                                and not pilot.remote.get("poll_issue") and take_challenge(project, shot) == challenge):
+                                and not pilot.remote.get("poll_issue")):
                             # A submitted pilot is polled through the existing job. Other shot types
                             # and all previously submitted tasks can still run in this pass.
                             pending = True
                             continue
+                        # Follow up once on an already planned cut. Never rerender a clip or
+                        # edit the script to test the lesson. Ignore stale hints on job replay.
+                        hint = None
+                        if pilot and shot is not pilot and shot.continuity == "cut" and (
+                                adjustment := take_adjustment(pilot, challenge)):
+                            source = {"shot_id": pilot.id, "file": pilot.clip["file"], "adjustment": adjustment}
+                            checked = next((s for s in ordered if s.remote.get("take_hint") == source
+                                            and s.remote.get("status") not in {"failed", "submitting"}
+                                            and not s.remote.get("poll_issue")), None)
+                            if (checked and checked is not shot and not checked.clip and not shot.remote
+                                    and not shot.clip):
+                                pending = True
+                                continue
+                            verify_take = checked is shot or not checked and not shot.remote and not shot.clip
+                            if not shot.remote and not shot.clip and (not checked or
+                                    checked.clip.get("first_take_review", {}).get("status") == "sampled"):
+                                hint = source
                         try:
-                            await self.video(project, shot)
-                            if shot is pilot and shot.clip.get("file") and "first_take_review" not in shot.clip:
+                            await self.video(project, shot, **({"take_hint": hint} if hint else {}))
+                            if (shot is pilot or verify_take and shot.remote.get("take_hint")) and shot.clip.get("file") and "first_take_review" not in shot.clip:
                                 target = motion_target(project, shot) if challenge == "motion" else None
                                 samples = [{"id": f"take_{i}", "time": round(shot.duration * f, 3)}
                                            for i, f in enumerate((.05, .25, .5, .75, .95))]
@@ -844,6 +883,9 @@ class StageOperations:
                                 review = await self.review_visual_media(project, shot.clip, samples, {
                                     "kind": "first_take", "beat": shot.beat, "visual": shot.visual, "camera": shot.camera,
                                     "start_state": shot.start_state, "end_state": shot.end_state,
+                                    "adjustment_rule": "仅对实际视频抽帧的明确问题标注可复用调整：关键部位被裁切为 keep_action_visible，"
+                                        "形变仅换姿势为 show_intermediate_motion，群像互相遮挡为 separate_figures。"
+                                        "其他或无法确认填 none，不改变分镜、台词或人物身份。",
                                     "cast": [self.asset(project, member).name for a in project.assets
                                              if a.id in shot.asset_ids for member in a.cast],
                                     "focus": ("根据时间顺序说明中间动作、结构变化和终态兑现；无法判断则标为 uncertain。"

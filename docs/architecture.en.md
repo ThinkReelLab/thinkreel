@@ -90,10 +90,11 @@ flowchart TD
   F -->|clear moderation rejection| FR["Bounded original-expression repair"]
   FR --> F
   F --> G{"Approve references"}
-  G --> H["Variants and episode storyboards"]
+  G --> H["Episode storyboards"]
   Q --> H
   H --> S["Independent storyboard review and technical repair"]
-  S --> I{"Approve storyboard"}
+  S --> A1["Generate only missing angles bound to shots"]
+  A1 --> I{"Approve storyboard"}
   I --> J["Prompts and measured narration"]
   J --> P["Reference, sound, caption and continuity checks"]
   P -->|eligible| V["Reserve, submit and persist task IDs"]

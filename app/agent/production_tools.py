@@ -96,7 +96,7 @@ def production_tools(runtime, session_id):
                            "variant_resume", "storyboard", "video_prompt", "video_generate",
                            "video_check", "video_retry", "video_remake", "shot_reference",
                            "optimize_shot_reference", "assets_confirm", "reference_accept", "cast_refresh",
-                           "reference_review_repair"],
+                           "reference_review_repair", "cast_recheck", "video_adopt"],
         feedback: str = "", asset: str = "", episode_number: int | None = None,
         shot_orders: list[int] | None = None, variant_number: int | None = None,
         independent_variant: bool = False,
@@ -105,6 +105,7 @@ def production_tools(runtime, session_id):
         ambient_audio: bool | None = None, confirmed: bool = False,
         asset_ids: list[str] | None = None,
         montage_stages: list[str] | None = None,
+        shot_notes: dict[int, str] | None = None,
     ):
         """在当前项目实际执行素材、分镜、提示词与视频修改。先 inspect_project 确定名称、集号、镜头编号和状态。
         reference 按 feedback 修改单项参考图；import_reference 用已提供的公共 HTTPS URL。
@@ -121,6 +122,9 @@ def production_tools(runtime, session_id):
         video_prompt 修改已确认、未生成镜头的执行提示词；不生成视频。
         video_generate、video_check、video_retry、shot_reference、optimize_shot_reference 一次只操作一镜。
         video_remake 重做一个已生成镜头或整集，保留原作品、生成新版本；feedback 仅用于画面修改。
+        同集多镜重拍传 shot_orders、共用 feedback，可选 shot_notes 按镜头编号补充。整集改拍法时明确集号。
+        video_adopt 采用当前版本已生成的整组或单镜候选，shot_orders 须与候选完全一致；
+        candidate_job_id 必须来自本版本 video_remake.job_id。cast_recheck 仅复查现有群像。
         有单镜画面修改要求时，默认由系统选拍法和运镜并生成候选，不要求用户描述技术方案。
         明确要求逐个形态快速硬切且背景一起快变时，video_remake 可传 3–12 个 montage_stages，
         每项为「主体形态 | 背景变化」，仅限一个有原片的镜头。先确认阶段清单、每个阶段有一次图片生成费用，
@@ -134,10 +138,27 @@ def production_tools(runtime, session_id):
             raise ValueError("制作修改要求不能超过 4000 字")
         if montage_stages and operation != "video_remake":
             raise ValueError("蒙太奇阶段仅用于重做已生成镜头")
+        if shot_notes and (operation != "video_remake" or not set(shot_notes) <= set(orders)):
+            raise ValueError("单镜补充须对应本次选择的重拍镜头")
         async with project_lock:
             id = await project_id()
             project = await run_io(service.project, id)
             key = uid()
+            if episode_number is None and len(project.episodes) == 1:
+                episode_number = project.episodes[0].script.number
+            if operation == "video_adopt":
+                remake = project.video_remake
+                if (not candidate_job_id or candidate_job_id != remake.get("job_id")
+                        or [episode_number] != remake.get("episode_numbers") or not orders
+                        or {find_shot(project, episode_number, n).id for n in orders} != set(remake.get("shot_ids", []))):
+                    raise ValueError("请先核对当前版本的候选任务、分集和全部候选镜头")
+                explicit_adopt = re.fullmatch(r"(?:请|直接)?采用[^？?。！!，,；;]{0,50}(?:候选|新版|版本)[。！!\s]*",
+                                               (await latest_input()).strip())
+                if not (confirmed and explicit_adopt) and not await paid_change_confirmed(confirmed):
+                    return {"submitted": False, "notice": "请确认采用所列候选镜头，原作品会保留。"}
+                target = candidate_job_id if remake.get("comparison_clips") else remake["shot_ids"][0]
+                _, job = await run_io(service.adopt_shot_revision, id, target, key)
+                return {"project_id": id, "adopted": True, "shot_orders": orders, "export_job_id": job["id"] if job else None}
             if operation in {"storyboard", "video_prompt"}:
                 if episode_number is None:
                     return {"submitted": False, "notice": "请指定要修改的分集。"}
@@ -158,6 +179,9 @@ def production_tools(runtime, session_id):
             if operation == "cast_refresh":
                 target = find_asset(project, asset)
                 return await run_io(service.refresh_cast_reference, id, target.id, key)
+            if operation == "cast_recheck":
+                target = find_asset(project, asset)
+                return await run_io(service.recheck_cast_reference, id, target.id, key, expected_reference=reference_key)
             if operation == "reference_review_repair":
                 if not await paid_change_confirmed(confirmed):
                     return {"submitted": False, "notice": "自动修复可能产生一张图片及复检的模型费用，请先确认。"}
@@ -188,7 +212,8 @@ def production_tools(runtime, session_id):
                         return {"status": "confirmation_required", "submitted": False,
                                 "notice": "请确认生成这一张变体候选可能产生模型费用。"}
                     return await run_io(service.submit, id, Submit(stage=Stage.VARIANTS, asset_ids=[target.id],
-                                    variant_index=index, variant_brief=(feedback or None) if independent_variant else None), key)
+                                    variant_index=index, variant_brief=(feedback or None) if independent_variant else None,
+                                    variant_feedback=(feedback or None) if not independent_variant else None), key)
                 if not candidate_job_id:
                     raise ValueError("请先定位保存的变体候选")
                 if operation == "variant_resume":
@@ -201,9 +226,14 @@ def production_tools(runtime, session_id):
                 ids = [find_shot(project, episode_number, order).id for order in orders] if orders else None
                 await run_io(service.apply_variant, id, target.id, index, candidate_job_id, shot_ids=ids)
                 return {"project_id": id, "notice": "已采用新版变体，可查看原图。"}
-            if episode_number is None or len(orders) > 1 or (operation != "video_remake" and not orders):
+            if episode_number is None or (operation != "video_remake" and len(orders) != 1):
                 return {"submitted": False, "notice": "请明确分集和单个镜头；重做整集时只填写集号。"}
-            shot = find_shot(project, episode_number, orders[0]) if orders else None
+            if len(set(orders)) != len(orders):
+                raise ValueError("镜头编号不能重复")
+            if operation == "video_remake" and not orders and feedback:
+                orders = [s.order for s in service.episode(project, episode_number).shots]
+            selected = [find_shot(project, episode_number, n) for n in orders]
+            shot = selected[0] if len(selected) == 1 else None
             if operation == "video_check":
                 await service.check_video(id, episode_number, shot.id)
                 current = await run_io(service.project, id)
@@ -224,22 +254,25 @@ def production_tools(runtime, session_id):
                                     ReferenceOptimization(allow_paid_retry=True, reference_key=reference_key,
                                                           resume_video=False), key)
             session = await sessions.get_session(session_id)
-            selected_model, _ = service.settings.choose("video", project.brief)
+            selected_model = session.get("model_overrides", {}).get("video") or service.settings.choose("video", project.brief)[0]
             version, job = await run_io(service.remake_video, id, [episode_number], shot.id if shot else "",
-                model_id or selected_model, resolution or project.brief.resolution, key, session,
+                model_id or selected_model, resolution or session.get("resolution") or project.brief.resolution, key, session,
+                shot_ids=[s.id for s in selected] if len(selected) > 1 else (),
+                shot_notes={find_shot(project, episode_number, n).id: note for n, note in (shot_notes or {}).items()},
                 ambient_audio=ambient_audio, visual_direction=feedback, montage=montage_stages or (),
                 auto_direction=bool(shot and feedback and not montage_stages and ambient_audio is None))
             return {**job, "project_id": version.id, "previous_project_id": id}
 
     @tool
     async def edit_episode_output(
-        episode_number: int, operation: Literal["generate", "apply", "mix"],
+        episode_number: int, operation: Literal["generate", "apply", "mix", "replace_caption"],
         feedback: str = "", target: Literal["voice", "subtitles", "both"] = "both",
         text_model: str | None = None, speech_model: str | None = None, voice_id: str | None = None,
         source_audio: Literal["existing", "original", "mute"] | None = None, source_volume: float | None = None,
         tracks: list[dict] | None = None, subtitles: Literal["custom", "none"] | None = None,
         bilingual: bool | None = None, cues: list[dict] | None = None, generation_job_id: str = "",
         confirmed: bool = False,
+        old_text: str = "", new_text: str = "", shot_order: int | None = None,
     ):
         """改成片的混音、已上传背景音乐和字幕时间轴，不重生成视频。
         generate 按 feedback 生成配音/字幕预览，target 指定范围，使用当前配置或真实模型编号；
@@ -247,17 +280,29 @@ def production_tools(runtime, session_id):
         mix 直接保存明确的修改，未提供字段保留。tracks 是完整替换列表，每项使用已上传或已归档
         的 file、start、end、volume 等；cues 为 start/end/text。仅改音量不要重置 tracks 或 cues。
         用户要求字幕重新撰写或重新划分时间时，用 generate(target="subtitles")，不要虚构时间轴。
+        只改一句字幕用 replace_caption，传完整原句和新句，有镜号则传 shot_order；保留时间、音轨和其他字幕。
         """
         async with project_lock:
             id = await project_id()
             project = await run_io(service.project, id)
             episode = service.episode(project, episode_number)
             key = uid()
-            base = dict(episode.postproduction or {
-                "bilingual": project.brief.delivery.subtitles == "bilingual",
-                "subtitles": "none" if project.brief.delivery.subtitles == "none" else "custom",
-                "cues": episode.output.get("subtitle_cues", []),
-            })
+            base = await service.current_edit_settings(project, episode)
+            if operation == "replace_caption":
+                if (not old_text.strip() or not new_text.strip() or
+                        any(v is not None for v in (tracks, cues, subtitles, source_audio, source_volume, bilingual))):
+                    raise ValueError("只替换字幕时请提供原句和新句，不同时更改混音或时间轴")
+                start, end = 0, sum(s.duration for s in episode.shots)
+                if shot_order is not None:
+                    shot = find_shot(project, episode_number, shot_order)
+                    start = sum(s.duration for s in episode.shots if s.order < shot_order)
+                    end = start + shot.duration
+                matches = [i for i, c in enumerate(base["cues"]) if start <= c["start"] < end and
+                           c["text"].strip() == old_text.strip()]
+                if len(matches) != 1 or base["subtitles"] == "none":
+                    raise ValueError("未能唯一定位显示中的字幕，请核对集号、镜号和原句；没有修改成片")
+                base["cues"] = [{**c, "text": new_text.strip()} if i == matches[0] else c
+                                for i, c in enumerate(base["cues"])]
             if operation == "generate":
                 request = EditGeneration(requirements=feedback, target=target,
                     text_model=text_model or service.settings.choose("text", project.brief)[0],

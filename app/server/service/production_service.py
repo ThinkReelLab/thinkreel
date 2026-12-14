@@ -41,7 +41,7 @@ from copy import deepcopy
 
 from app.domain import Brief, Episode, Project, ScriptCandidate, Stage, EpisodeNarrationUpdate, uid
 from app.domain.asset_visuals import appearance_revision, variant_master_source, variants_complete
-from app.domain.production_scope import scoped_assets, shot_assets
+from app.domain.production_scope import scoped_assets, shot_assets, needed_variant_slots
 from app.media.processor import MediaProcessor
 from app.storage.local_store import Conflict
 from app.server.service.media_service import MediaRegistry
@@ -750,7 +750,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         return project
 
     @staticmethod
-    def validate_plan(project, shots, start=1, count=None, previous=None):
+    def validate_plan(project, shots, start=1, count=None, previous=None, *, drafting=False):
         count = count or project.brief.episode_seconds // project.brief.shot_seconds
         if len(shots) != count or [s.order for s in shots] != list(range(start, start + count)):
             raise ValueError("分镜数量或顺序不符合项目目标时长")
@@ -785,6 +785,8 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
                 raise ValueError("变体选择必须属于镜头引用素材")
             for aid, index in shot.asset_variants.items():
                 asset = assets[aid]
+                if drafting and not asset.cast and 0 <= index < project.brief.variants_per_asset:
+                    continue
                 if index < 0 or index >= len(asset.variants) or asset.variants[index].get("status") != "ready":
                     raise ValueError("镜头选择的素材变体不存在或未生成")
 
@@ -817,8 +819,6 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         if stage == Stage.VARIANTS:
             self.reference_editable(project, image_ids)
             return
-        if stage == Stage.STORYBOARD and self.pending_variant_assets(project, numbers):
-            raise ValueError("请先生成全量变体素材")
         for number in numbers:
             episode = self.episode(project, number)
             if stage == Stage.STORYBOARD:
@@ -875,10 +875,11 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         if request.variant_index is not None:
             asset, _, _ = self.check_variant_rebuild(project, request.asset_ids[0], request.variant_index)
             self.require_variant_master(asset, request.variant_brief)
-            if request.variant_brief:
+            if request.variant_brief or request.variant_feedback:
                 from app.server.service.reference_prompt_service import variant_image_prompt
                 _, spec = self.settings.choose("image", project.brief)
-                variant_image_prompt(asset, request.variant_index, spec, variant_brief=request.variant_brief.strip())
+                variant_image_prompt(asset, request.variant_index, spec, variant_brief=(request.variant_brief or "").strip(),
+                                     variant_feedback=(request.variant_feedback or "").strip())
             job = self.new_job(project, request, idempotency_key, [])
             self.storage.save("jobs", job)
             return job
@@ -1396,25 +1397,8 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
     def pending_variant_assets(project, numbers):
         if not project.episodes:
             return [a for a in project.assets if not variants_complete(a, project.brief.variants_per_asset)]
-        count = project.brief.episode_seconds // project.brief.shot_seconds
-        incomplete = [e.script.number for e in project.episodes if (not numbers or e.script.number in numbers)
-                      and len(e.shots) != count]
-        # For an explicitly scoped episode the director can use approved masters
-        # and any available angles. Full-library generation remains an explicit stage.
-        subset = numbers and set(numbers) < {e.script.number for e in project.episodes}
-        required = {a.id for a in scoped_assets(project, incomplete)} if incomplete and not subset else set()
-        by_id = {a.id: a for a in project.assets}
-        for episode in project.episodes:
-            if numbers and episode.script.number not in numbers:
-                continue
-            for shot in episode.shots:
-                for aid, index in shot.asset_variants.items():
-                    if aid in by_id and 0 <= index < project.brief.variants_per_asset:
-                        variants = by_id[aid].variants
-                        if index >= len(variants) or variants[index].get("status") != "ready":
-                            required.add(aid)
-        return [a for a in project.assets if a.id in required
-                and not variants_complete(a, project.brief.variants_per_asset)]
+        required = needed_variant_slots(project, numbers)
+        return [a for a in project.assets if a.id in required]
 
     def next_action(self, project, numbers=None):
         if not project.selected_script:
@@ -1447,7 +1431,7 @@ class ProductionService(GenerationOperations, StageOperations, ProductionRevisio
         if any(cast_reference_state(project, a) != "current" for a in assets if a.cast):
             return None, CAST_REVIEW_REQUIRED
         if self.pending_variant_assets(project, numbers):
-            return Stage.VARIANTS, "生成全量变体"
+            return Stage.VARIANTS, "生成分镜需要的参考角度"
         episodes = [self.episode(project, n) for n in numbers] if numbers else project.episodes
         count = project.brief.episode_seconds // project.brief.shot_seconds
         if any(len(e.shots) != count for e in episodes):

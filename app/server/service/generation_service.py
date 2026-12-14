@@ -473,12 +473,12 @@ class GenerationOperations:
             await run_io(self.save, project)
         logger.info("模型素材就绪 project_id=%s kind=image purpose=%s", project.id, purpose)
 
-    async def video(self, project, shot, *, check_only=False):
+    async def video(self, project, shot, *, check_only=False, take_hint=None):
         number = next((e.script.number for e in project.episodes if any(s.id == shot.id for s in e.shots)), None)
         with diagnostic_context(project_id=project.id, episode_number=number, stage="video",
                                 shot_id=shot.id, shot_order=shot.order):
             try:
-                return await self._video(project, shot, check_only=check_only)
+                return await self._video(project, shot, check_only=check_only, take_hint=take_hint)
             except DiagnosticError as error:
                 model_id = shot.request.get("_model_id")
                 spec = self.settings.models.get(model_id)
@@ -489,7 +489,7 @@ class GenerationOperations:
                     error.diagnostic_fields.setdefault(key, value)
                 raise
 
-    async def _video(self, project, shot, *, check_only=False):
+    async def _video(self, project, shot, *, check_only=False, take_hint=None):
         if shot.clip:
             await self.audit_native_dialogue(project, shot)
             logger.info("模型缓存命中 project_id=%s kind=video shot_id=%s", project.id, shot.id)
@@ -525,7 +525,7 @@ class GenerationOperations:
             # Complete checks and resigning before reserving fees or archiving submitting state.
             reference_inputs = []
             body = await self.build_shot_video(project, shot, continuity_frame=True, submission=True,
-                                               reference_inputs=reference_inputs)
+                                               reference_inputs=reference_inputs, **({"take_hint": take_hint} if take_hint else {}))
             # #region debug-point A-B:reference-inputs
             if os.getenv("THINKREEL_DEBUG_VIDEO"):
                 try:
@@ -537,6 +537,8 @@ class GenerationOperations:
             billing = self.reserve(project, model_id, spec, shot.duration, "video:" + shot.id)
             shot.remote = {"status": "submitting", "model_id": model_id, "billing": billing,
                            "reference_inputs": reference_inputs, "account_signature": account_signature(spec)}
+            if take_hint:
+                shot.remote["take_hint"] = take_hint
             await run_io(self.save, project)
             try:
                 task_id = await Provider(spec).video(body)

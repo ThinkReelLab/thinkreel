@@ -30,3 +30,21 @@ def scoped_assets(project, numbers):
 
 def planning_assets(project, episode):
     return scoped_assets(project, [episode.script.number])
+
+
+def needed_variant_slots(project, numbers=None):
+    """Only missing slots actually bound to footage still to be produced."""
+    assets = {a.id: a for a in project.assets if not a.cast}
+    slots = {}
+    for episode in project.episodes:
+        if numbers and episode.script.number not in numbers:
+            continue
+        for shot in episode.shots:
+            if shot.clip or shot.remote:
+                continue
+            for aid, i in shot.asset_variants.items():
+                if aid in assets and 0 <= i < project.brief.variants_per_asset:
+                    variants = assets[aid].variants
+                    if i >= len(variants) or variants[i].get("status") != "ready":
+                        slots.setdefault(aid, set()).add(i)
+    return slots

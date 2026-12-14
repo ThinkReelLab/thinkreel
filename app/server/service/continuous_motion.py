@@ -52,14 +52,34 @@ def take_challenge(project, shot):
     return ""
 
 
-def first_take(project, shots):
+def first_takes(project, shots):
     # Never move a continuation ahead of its predecessor. Ordinary dialogue and
     # already running individual-shot operations keep their original execution path.
     choices = [(s, take_challenge(project, s)) for s in shots if s.continuity == "cut"
                and s.preflight.get("status") != "blocked" and not s.remote.get("poll_issue")
                and s.remote.get("status") not in {"failed", "submitting"}]
-    return next(((s, kind) for priority in ("motion", "cast") for s, kind in choices if kind == priority),
-                (None, ""))
+    pilots = {}
+    for shot, kind in choices:
+        if kind and (kind not in pilots or kind == "cast" and shot.order == shots[-1].order):
+            pilots[kind] = shot
+    return pilots
+
+
+TAKE_ADJUSTMENTS = {
+    "keep_action_visible": "保持原定机位与景别，调整构图留白让关键动作部位在变化时持续可见。",
+    "show_intermediate_motion": "沿已定动作在同一空间呈现受力、过渡和结果，让中间过程可见，不用姿势跳切替代。",
+    "separate_figures": "按已定站位错开主体轮廓，避免人物相互遮挡，保留全体共同动作。",
+}
+
+
+def take_adjustment(pilot, kind):
+    review = pilot.clip.get("first_take_review", {})
+    if review.get("status") != "review":
+        return None
+    allowed = {"keep_action_visible", "show_intermediate_motion"} if kind == "motion" else {"separate_figures"}
+    return next((c["adjustment"] for c in review.get("checks", [])
+                 if c.get("status") == "issue" and c.get("sample_id", "").startswith("take_")
+                 and c.get("evidence") and c.get("adjustment") in allowed), None)
 
 
 MOTION_DIRECTION = (

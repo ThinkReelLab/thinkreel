@@ -150,6 +150,14 @@ html[lang="en"] .production-controls select { max-width: 220px; }
 .storyboard-heading,.storyboard-detail-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .storyboard-eyebrow { color: #869674; font: 9px/1.5 "SFMono-Regular",Consolas,monospace; letter-spacing: 2px; }
 .storyboard-heading h3 { font-size: 16px; font-weight: 550; margin: 2px 0 0; }
+.storyboard-preview { padding: 1rem; border: 1px solid #52604b; border-radius: .75rem; }
+.storyboard-preview header { display: flex; justify-content: space-between; align-items: center; margin-bottom: .65rem; }
+.storyboard-preview-frame { position: relative; display: grid; place-items: center; background: #181a18; color: white;
+  aspect-ratio: 16 / 9; overflow: hidden; }
+.storyboard-preview-frame :is(video,img) { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.storyboard-preview-frame p { padding: 1rem; }
+.storyboard-preview-frame span { position: absolute; bottom: 5%; max-width: 90%; padding: .2rem .6rem;
+  background: #111c; white-space: pre-line; text-align: center; }
 .storyboard-count { color: #a3b294; font-size: 11px; font-variant-numeric: tabular-nums; }
 .storyboard-episodes { display: flex; gap: 6px; margin-top: 16px; overflow-x: auto; padding-bottom: 4px; }
 .storyboard-episodes button { flex-shrink: 0; font-size: 11px; color: #a5ad9c; background: transparent; border-color: #353f2e; padding: 5px 10px; }

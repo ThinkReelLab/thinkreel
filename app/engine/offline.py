@@ -67,6 +67,12 @@ class OfflineModel(BaseChatModel):
                 result = json.loads(last.content)
                 return answer("Review current progress and the next approval step in the production workspace." if english
                               else "当前进度：" + (result.get("next") or ["", "请发送原文开始制作"])[1])
+            if last.name in {"edit_episode_output", "edit_production", "revise_script"}:
+                if last.status == "error":
+                    return answer(localized("修改未提交，请核对目标与原文。", "The edit was not submitted. Check the target and original text."))
+                result = json.loads(last.content)
+                return answer(result.get("notice") or localized("修改任务已提交，请在制作工作台查看结果。",
+                                                                  "Edit submitted. Check the production workspace for the result."))
             return answer(localized("已处理，请查看下方制作结果。", "Done. Review the production results below."))
         human = next((str(m.content) for m in reversed(messages) if isinstance(m, HumanMessage)), "")
         if human.startswith("[SPECIALIST]"):
@@ -86,6 +92,28 @@ class OfflineModel(BaseChatModel):
             return call("internet_search", {"query": human[:500]})
         project_id = context.get("project_id")
         if project_id:
+            # The demo recognizes explicit, scoped edits before generic stage keywords.
+            # Unrecognized edit requests must never accidentally start full production.
+            targets = context.get("production_targets", {}).get("episodes", [])
+            ep = re.search(r"第\s*(\d+)\s*集|\bepisode\s+(\d+)", lower)
+            number = int(next(v for v in ep.groups() if v)) if ep else targets[0]["number"] if len(targets) == 1 else None
+            shot = re.search(r"第\s*(\d+)\s*(?:个)?镜|\bshot\s+(\d+)", lower)
+            order = int(next(v for v in shot.groups() if v)) if shot else None
+            edit = re.search(r"改成|改为|修改|改写|重写|换成|调成|改用|\b(?:change|rewrite|revise|replace)\b", lower)
+            if edit:
+                if re.search(r"建议|是否|先别|不要执行|怎么|如何|how (?:to|can)|advice", lower):
+                    return call("inspect_project", {})
+                quoted = re.findall(r'[“「"]([^”」"]+)[”」"]', human)
+                if number and re.search(r"字幕|caption|subtitle", lower) and len(quoted) == 2:
+                    return call("edit_episode_output", dict(operation="replace_caption", episode_number=number,
+                                shot_order=order, old_text=quoted[0], new_text=quoted[1]))
+                if number and order and re.search(r"分镜|机位|运镜|storyboard|camera", lower):
+                    return call("edit_production", dict(operation="storyboard", episode_number=number,
+                                shot_orders=[order], feedback=human))
+                if re.search(r"剧本|script", lower):
+                    return call("revise_script", {"feedback": human, "episode_numbers": [number] if number else []})
+                return answer(localized("离线模式未定位到这项修改，未提交制作。自由描述请使用真实对话模型。",
+                                        "The offline model could not resolve this edit. Nothing was submitted. Use a live model for free-form edits."))
             if "提取音频" in human and context.get("attachments"):
                 return call("postprocess_media", {"operation": "extract_audio",
                     "input_file": context["attachments"][0]["filename"]})

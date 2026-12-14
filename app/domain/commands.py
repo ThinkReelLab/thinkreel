@@ -17,6 +17,7 @@ class Submit(Schema):
     asset_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
     variant_index: int | None = Field(default=None, ge=0)
     variant_brief: str | None = Field(default=None, min_length=1, max_length=4000)
+    variant_feedback: str | None = Field(default=None, min_length=1, max_length=4000)
     storyboard_operation: Literal["repair"] | None = None
     confirm_after_repair: bool = False
     reexport: Literal[True] | None = None
@@ -32,6 +33,9 @@ class Submit(Schema):
             raise ValueError("限定素材仅适用于参考素材生成")
         if self.variant_brief is not None and (self.variant_index is None or not self.variant_brief.strip()):
             raise ValueError("独立画面要求仅用于重做指定变体")
+        if self.variant_feedback is not None and (self.variant_index is None or self.variant_brief
+                                                  or not self.variant_feedback.strip()):
+            raise ValueError("主图变体修改要求仅用于指定变体，不能与独立画面混用")
         if self.asset_ids and len(set(self.asset_ids)) != len(self.asset_ids):
             raise ValueError("素材 ID 不能重复")
         if self.reexport and self.stage != Stage.EDIT:

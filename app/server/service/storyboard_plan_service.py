@@ -160,7 +160,8 @@ class StoryboardPlanOperations:
                 for before, after in zip(original.shots, result.shots, strict=True):
                     if before.model_dump(exclude=allowed) != after.model_dump(exclude=allowed):
                         raise ValueError("分镜结构修复不能改变台词、声音计划或制作结果")
-                self.validate_plan(project, result.shots, start, count, previous=previous)
+                self.validate_plan(project, result.shots, start, count, previous=previous,
+                                   drafting=job.get("stage") == "storyboard" and not episode.storyboard_approved)
                 return result
             except ValueError as error:
                 feedback = str(error)

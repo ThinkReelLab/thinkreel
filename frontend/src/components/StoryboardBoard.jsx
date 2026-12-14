@@ -9,8 +9,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { isActiveJob } from "../productionProgress";
 import { stageActivity } from "../stageActivity";
 import StageNotice from "./StageNotice";
+import StoryboardPreview from "./StoryboardPreview";
 
-export default function StoryboardBoard({ snapshot, boardRef, target, confirm, busy, onVoice, onTryShot,
+export default function StoryboardBoard({ api, snapshot, boardRef, target, confirm, busy, onVoice, onTryShot,
   onRemake, pendingRemake, onOriginal }) {
   const { project, jobs = [], next } = snapshot;
   const [episodeNumber, setEpisodeNumber] = useState(null);
@@ -74,6 +75,8 @@ export default function StoryboardBoard({ snapshot, boardRef, target, confirm, b
       })}
     </div>
     <StageNotice activity={activity} />
+    {api && shots.length > 0 && <StoryboardPreview key={`${project.id}:${number}:${shots.length}`} api={api}
+      project={project} episode={episode} />}
     {!activity && <p className="storyboard-description">{drafts.length
       ? t("首稿已返回，{0}。内容可能调整，完成后再确认。", [reviewing ? `正在审稿${draft.round ? ` · 第 ${draft.round} 轮优化` : ""}` : "草稿尚未完成复核"])
       : shots.length ? t("选择镜头查看画面、运镜、对白和声音设计。") : t("参考素材确认后开始生成分镜，生成内容会展示在这里。")}</p>}

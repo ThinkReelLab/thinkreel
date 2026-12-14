@@ -160,7 +160,7 @@ async def verify():
             saved_job["status"] = "succeeded"
             service.save_job(saved_job)
             p = service.decide_asset(p.id, g.id, Decision(approved=True))
-            assert service.next_action(p)[0] == Stage.VARIANTS
+            assert service.next_action(p)[0] == Stage.STORYBOARD
             assert all(a.approved for a in p.assets)
             g = service.asset(p, group.id)
             g.approved = False

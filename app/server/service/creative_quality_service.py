@@ -2273,7 +2273,8 @@ class CreativeQualityOperations(QualityVerificationOperations, QualityDirectionO
                 # Retain the previous version when hard constraints such as asset bindings fail, preventing
                 # editorial changes from breaking executable content.
                 try:
-                    self.validate_plan(project, revised.shots, revised.shots[0].order, len(revised.shots))
+                    self.validate_plan(project, revised.shots, revised.shots[0].order, len(revised.shots),
+                                       drafting=job.get("stage") == "storyboard")
                     self.validate_storyboard_capabilities(project, revised.shots)
                     episode = next(e for e in project.episodes
                                    if e.script.number == context["script"]["number"])

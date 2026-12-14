@@ -170,7 +170,7 @@ def effective_form(asset, frame_data):
     return {}
 
 
-def variant_image_prompt(asset, index, spec, *, frame_data=None, fallback_frame=None, variant_brief=""):
+def variant_image_prompt(asset, index, spec, *, frame_data=None, fallback_frame=None, variant_brief="", variant_feedback=""):
     explicit_frame = frame_data is not None
     imported = asset.reference.get("imported")
     frame_data = (frame_data or (asset.reference.get("reference_contract") or {}).get("frame")
@@ -202,7 +202,10 @@ def variant_image_prompt(asset, index, spec, *, frame_data=None, fallback_frame=
         direction = f"相机移至{angles[index]}，保留整身、承重点与阶段特征，头面清晰可辨，保持同一时刻及空间关系。"
         if use_master:
             direction += "优先保留脸部可比角度；若机位要求会使关键轮廓不可辨，只做轻微偏移。角色保持原姿态，不要转头迎镜。"
+    if variant_feedback:
+        direction += "。在保留主图身份和当前形态的前提下，落实本次要求：" + variant_feedback.strip() + "。"
     contract = {"variation": direction, "variant_framing": True,
+                **({"variant_feedback": variant_feedback} if variant_feedback else {}),
                 **({"form": form} if form else {}),
                 **({"revision_feedback": feedback} if feedback else {})}
     if use_master:
@@ -224,8 +227,8 @@ def variant_image_prompt(asset, index, spec, *, frame_data=None, fallback_frame=
     return prompt, contract
 
 
-def validate_variant_capacity(project, asset, frame, spec):
-    for index in range(project.brief.variants_per_asset):
+def validate_variant_capacity(project, asset, frame, spec, slots=None):
+    for index in (range(project.brief.variants_per_asset) if slots is None else slots.get(asset.id, ())):
         variant_image_prompt(asset, index, spec, frame_data=frame.model_dump())
 
 
@@ -495,7 +498,7 @@ class ReferencePromptOperations:
             try:
                 frame = Frame.model_validate(saved["frame"])
                 if variants:
-                    validate_variant_capacity(project, item[0], frame, spec)
+                    validate_variant_capacity(project, item[0], frame, spec, job.get("_variant_slots"))
                 else:
                     compile_asset_frame(item[0], frame, spec.max_prompt_chars, feedback=item[0].feedback)
             except ValueError:
@@ -526,7 +529,7 @@ class ReferencePromptOperations:
                                 if frame_issues(frame, frame_sources(project, asset)):
                                     raise ValueError("Saved frame no longer passes grounding")
                                 if variants:
-                                    validate_variant_capacity(project, asset, frame, spec)
+                                    validate_variant_capacity(project, asset, frame, spec, job.get("_variant_slots"))
                                 else:
                                     compile_asset_frame(asset, frame, spec.max_prompt_chars, feedback=asset.feedback)
                             except ValueError:
@@ -607,7 +610,7 @@ class ReferencePromptOperations:
                     try:
                         saved_frame = Frame.model_validate(saved["frame"])
                         if variants:
-                            validate_variant_capacity(project, asset, saved_frame, spec)
+                            validate_variant_capacity(project, asset, saved_frame, spec, job.get("_variant_slots"))
                         else:
                             compile_asset_frame(asset, saved_frame, spec.max_prompt_chars, feedback=asset.feedback)
                         asset.preparation.pop("reference_plan_issue", None)
@@ -653,7 +656,7 @@ class ReferencePromptOperations:
                     if frame.local_edit and frame.revision_focus:
                         compile_reference_edit(frame, spec.max_prompt_chars)
                     if variants:
-                        validate_variant_capacity(project, asset, frame, spec)
+                        validate_variant_capacity(project, asset, frame, spec, job.get("_variant_slots"))
                     compiled[asset.id] = (prompt, omitted)
                 except FrameCapacity as error:
                     problems.append(str(error))

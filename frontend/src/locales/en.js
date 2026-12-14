@@ -4,6 +4,13 @@
  */
 
 export default {
+  "分镜粗剪预览": "Storyboard rough cut",
+  "播放": "Play",
+  "暂停": "Pause",
+  "按镜长播放已有片段、参考图与配音；缺少素材时显示分镜文字。": "Preview saved clips, reference frames and voice tracks at their planned durations. Missing visuals use storyboard text.",
+  "媒体未能播放，请重试或切换镜头。": "Playback failed. Try again or select another shot.",
+  "生成分镜需要的参考角度": "Generate the reference angles used by the storyboard",
+  "部分素材暂不可播放，已保留分镜文字。": "Some media is unavailable. Storyboard text is still shown.",
   "只继续第 {0} 集": "Continue episode {0} only",
   "开启后按分镜生成环境声与动作音效，保留原有配音方案；背景音乐仍需添加后期音轨。": "Generate ambience and action sounds from the storyboard while retaining the voiceover plan. Background music still needs an editing track.",
   "所选模型不能生成环境声音，可更换视频模型或添加后期音轨。": "This model cannot generate environment audio. Select another video model or add an editing track.",

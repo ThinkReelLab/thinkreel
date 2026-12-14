@@ -27,6 +27,7 @@ GENRE_TEMPLATES = {
     "production/script_review.md", "production/script_recheck.md",
 }
 DISCOVERY_SCOPE = "\n每项素材用 episode_numbers 列出剧本明确需要它的集号；共享风格或归属不确定时留空。"
+ANGLE_GUIDE = "\n按需参考角度：默认使用主图或已有变体，普通对白不另制图。仅在关键动作确实需要不同视角时，才可用 asset_variants 绑定下表对应的索引（从0起）；系统会在分镜校验后生成。"
 TAKE_DIRECTION = (
     "\n为每个镜头选择能让观众看清故事变化的拍法。连续形变拍同一主体的触发、结构改变、用新结构完成动作，"
     "保持关键部位可见；只有剧本要求跳过时间才在镜间切换。群像收束交代人物各自位置与共同动作。"
@@ -298,6 +299,8 @@ def legacy_prompt_variants(prompt, schema):
                 seen.add(value)
                 variants.append(value)
 
+    if ANGLE_GUIDE in prompt:
+        add_variants(re.sub(re.escape(ANGLE_GUIDE) + r"[^\n]*", "", value) for value in variants[:])
     for guide in (TAKE_DIRECTION, DISCOVERY_SCOPE):
         if guide in prompt:
             add_variants(value.replace(guide, "") for value in variants[:])
@@ -624,7 +627,10 @@ def storyboard_prompt(project, episode, start=1, batch_size=None, notes=None, vi
             + "\n先结合当前完整剧本核查原问题是否成立，仅处理当前真实问题。"
             "优先用明确空间锚点、镜内节拍和可见动作落实；不照搬旧 fix，不恢复已删除动作，"
             "不得改变用户固定内容或声音设置。已成立表达保留，相互矛盾的建议按用户要求裁决。")
-    return result + TAKE_DIRECTION
+    from app.server.service.reference_prompt_service import variant_labels
+    angles = {a.id: variant_labels(a.kind, form=bool(a.form))[:project.brief.variants_per_asset]
+              for a in planning_assets(project, episode) if not a.cast}
+    return result + TAKE_DIRECTION + ANGLE_GUIDE + json.dumps(angles, ensure_ascii=False)
 
 
 class PromptItem(Schema):

@@ -3,6 +3,7 @@
 
 """Estimate the whole production from recorded costs and work still to submit."""
 import math
+from app.domain.production_scope import needed_variant_slots
 
 from app.domain.narration import needs_voice, generated_audio
 from app.server.service.budget_service import budget_totals
@@ -49,9 +50,10 @@ def production_estimate(project, catalog):
 
     if not project.assets:
         unknown.add("assets")
+    slots = needed_variant_slots(project)
     for asset in project.assets:
         image(asset.reference)
-        for index in range(max(brief.variants_per_asset, len(asset.variants))):
+        for index in slots.get(asset.id, ()):
             record = asset.variants[index] if index < len(asset.variants) else {}
             image(record)
 

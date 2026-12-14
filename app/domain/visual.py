@@ -47,5 +47,13 @@ class VisualReview(Schema):
         return cls.model_validate(data) if changed else None
 
 
+class TakeCheck(VisualCheck):
+    adjustment: Literal["none", "keep_action_visible", "show_intermediate_motion", "separate_figures"] = "none"
+
+
+class TakeReview(VisualReview):
+    checks: list[TakeCheck] = Field(min_length=1, max_length=12)
+
+
 class CastReview(VisualReview):
     visible_count: int = Field(ge=0, le=100)

@@ -191,7 +191,7 @@ export default function ProductionResults({ snapshot, api, action, updateNarrati
       <summary>{t("展开制作进度与任务详情")}<span>{activeJobs.length}{t("个进行中")}</span></summary>
       {activeJobs.map(job => <ProductionProgress key={job.id} project={project} job={job} next={snapshot.next} />)}
     </details>}
-    <StoryboardBoard snapshot={snapshot} boardRef={boardRef} target={storyboardTarget}
+    <StoryboardBoard api={api} snapshot={snapshot} boardRef={boardRef} target={storyboardTarget}
       onVoice={(episode, shot) => setVoiceEditor({ episode, shot })}
       onRemake={(episode, shot) => setRemake({ episode, shot, direction: true })}
       pendingRemake={!!hasPendingCandidate}
